@@ -47,6 +47,7 @@
   const ROLL = {
     P: [['nitro', 38], ['shield', 26], ['repair', 22], ['defer', 14]],
     W: [['blaster', 35], ['missile', 30], ['mine', 20], ['emp', 15]],
+    N: [['nitro', 1]], // a course's nitro strip
     // combat modes: every ship already has a cannon, and there are no gates to defer
     CP: [['nitro', 30], ['shield', 35], ['repair', 35]],
     CW: [['missile', 45], ['mine', 25], ['emp', 30]],
@@ -179,6 +180,9 @@
     // as fractions of the screen so they survive other screen sizes (see RR.touchLayout)
     controls: {},
     name: '', pid: '', // pilot name + anonymous id for the online leaderboard
+    humansOnly: false, // online: rooms the player opens or quick-matches into race people only, no bots
+    arms: {}, // weapons on (true) or off (false) for each course the player has switched: course id -> bool (see weaponsOn)
+    autopilot: true, // a Grand Prix flown by the autopilot (left / right change lane), or by hand: chosen in the hangar
     hist: null, // the player's history: games played, wins, 1st / 2nd / 3rd places, by event (see records.js)
     inset: { l: 0, t: 0, r: 0, b: 0 }, // notch / rounded-corner margins, in game pixels
     // The world layer can zoom; the HUD layer (W x H) keeps its pixel size.
@@ -209,6 +213,9 @@
       if (typeof s.pid === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(s.pid)) G.pid = s.pid;
       if (s.mode >= 0 && s.mode < MODES.length) G.modeIdx = s.mode;
       if (s.arena >= 0 && s.arena < RR.ARENAS.length) G.arenaIdx = s.arena;
+      G.humansOnly = s.humansOnly === true;
+      G.arms = cleanArms(s.arms);
+      if (typeof s.autopilot === 'boolean') G.autopilot = s.autopilot;
       loadProgress(s.prog);
       G.hist = RR.records.cleanHistory(s.hist);
     } catch (e) { /* storage unavailable: play without saved records */ }
@@ -217,12 +224,19 @@
     if (!G.pid) G.pid = RR.net.randomId();
   }
   G.saveSettings = function () { save(); };
+  /** Saved weapon switches: only known courses, only true or false. */
+  function cleanArms(raw) {
+    const out = {};
+    if (raw && typeof raw === 'object') RR.TRACKS.forEach(function (t) { if (typeof raw[t.id] === 'boolean') out[t.id] = raw[t.id]; });
+    return out;
+  }
   function save() {
     try {
       window.localStorage.setItem(STORE, JSON.stringify({
         best: G.best, crt: G.crt, muted: RR.audio.muted, autoFull: G.autoFull, controls: G.controls, diff: G.diffIdx, track: G.trackIdx,
         name: G.name, pid: G.pid, zoom: G.zoomOffset,
         mode: G.modeIdx, arena: G.arenaIdx, prog: G.prog, steerSlide: RR.input.steerSlide, controlsV: CONTROLS_V, hist: G.hist,
+        humansOnly: G.humansOnly, arms: G.arms, autopilot: G.autopilot,
       }));
     } catch (e) { /* ignore */ }
   }
@@ -354,7 +368,7 @@
   G.hangarTab = function (page) {
     if (this.state !== 'hangar' || this.hangarPage === page) return;
     this.hangarPage = page;
-    this.hangarRow = page === 'ship' ? 0 : STATS.length + 1;
+    this.hangarRow = page === 'ship' ? 0 : STATS.length + 2; // (the powerups page starts at BUY)
     RR.audio.sfx('select');
   };
   /** Look at the next ship; an unlocked one becomes the ship you fly. */
@@ -400,6 +414,7 @@
       aggro: diff.aggro, rubber: diff.rubber, margin: Math.random() * 14,
       ox: 0, oy: 0, cpFor: -1, pick: null, pickT: 0,
       stuck: 0, stuckN: 0, rev: 0, revTurn: 1, fireT: 1.5 + Math.random() * 2,
+      raceLane: Math.floor(Math.random() * 7) - 3, raceLaneT: 0, // a walled lane: the lane it keeps to, -3 .. 3 (see pickLane; `lane` is capture the flag's)
       tgt: null, tgtT: 0, wobble: (1.02 - diff.speed) * 0.8, // combat: who to chase, how shaky the aim
     };
   }
@@ -447,7 +462,7 @@
 
   /** What a pick-up spot holds next. `noReflag`: anything but a Replace Flag (the map has its share). */
   function roll(kind, g, noReflag) {
-    let table = ROLL[(g.ctf ? 'F' : g.combat ? 'C' : '') + kind];
+    let table = ROLL[(g.ctf ? 'F' : g.combat ? 'C' : '') + kind] || ROLL[kind];
     if (noReflag) table = table.filter(function (t) { return t[0] !== 'reflag'; });
     let total = 0, i;
     for (i = 0; i < table.length; i++) total += table[i][1];
@@ -496,6 +511,16 @@
     });
   }
 
+  /**
+   * The pick-up spots of a race: the course's, without its weapon crates when
+   * weapons are off (`g.weapons`; the fights always have theirs).
+   */
+  function pickupsFor(g, tr) {
+    return tr.pickups.filter(function (p) { return g.weapons || p.kind !== 'W'; }).map(function (p, i) {
+      return { x: p.x, y: p.y, kind: p.kind, type: roll(p.kind, g), on: true, timer: 0, ph: i * 1.7 };
+    });
+  }
+
   /** Reset the world. `demo` runs an all-AI race behind the title screen. */
   G.startRace = function (demo) {
     const g = this;
@@ -524,6 +549,7 @@
       return s;
     });
     g.player = g.ships[0];
+    g.weapons = g.combat || g.weaponsOn(g.trackIdx);
     setupTeams(g);
     // what the player is flying, for the leaderboard (the hangar cannot change it mid-race)
     g.player.setup = {
@@ -533,9 +559,7 @@
     if (!demo) g.player.plv = Object.assign({}, g.prog.pup); // upgrades make the player's pick-ups stronger
     g.order = g.ships.slice();
     g.rocks = tr.rocks.map(makeRock);
-    g.pickups = tr.pickups.map(function (p, i) {
-      return { x: p.x, y: p.y, kind: p.kind, type: roll(p.kind, g), on: true, timer: 0, ph: i * 1.7 };
-    });
+    g.pickups = pickupsFor(g, tr);
     capReflags(g);
     g.shots = []; g.mines = []; g.waves = []; g.parts = []; g.rings = []; g.texts = [];
     g.raceTime = 0;
@@ -556,7 +580,8 @@
    * builds the same world with `me` = their own seat, to draw and predict.
    *   opts: { mode, track, diff, me, server,
    *           seats: [{ name, team, design, hull, human, stats, levels }] }
-   * `track` is a course index for a Grand Prix, an arena index for a fight.
+   * `track` is a course index for a Grand Prix, an arena index for a fight;
+   * `weapons` (a Grand Prix): the course's weapon crates are out (true) or not.
    */
   G.startOnline = function (opts) {
     const g = this, seats = opts.seats, turn = opts.turn || 0;
@@ -594,12 +619,12 @@
     // the server has no player of its own: a stand-in nobody is ever compared equal to
     g.player = g.server ? { x: tr.center ? tr.center.x : 0, y: tr.center ? tr.center.y : 0, progress: 0, gone: false, dead: 0, side: -1 }
       : g.ships[opts.me];
+    // a course's weapons as the room was opened with (every player's screen and the server build the same pickups)
+    g.weapons = g.combat || (typeof opts.weapons === 'boolean' ? opts.weapons : tr.def.weapons !== false);
     setupTeams(g);
     g.order = g.ships.slice();
     g.rocks = tr.rocks.map(makeRock);
-    g.pickups = tr.pickups.map(function (p, i) {
-      return { x: p.x, y: p.y, kind: p.kind, type: roll(p.kind, g), on: true, timer: 0, ph: i * 1.7 };
-    });
+    g.pickups = pickupsFor(g, tr);
     capReflags(g);
     g.shots = []; g.mines = []; g.waves = []; g.parts = []; g.rings = []; g.texts = [];
     g.raceTime = 0;
@@ -633,9 +658,7 @@
     // a hit flashes a ship white for a moment: snapshots start the flash, this ends it (every ship, own included)
     for (const s of g.ships) if (s.hitFlash > 0) s.hitFlash -= dt;
     if (!g.combat && g.phase === 'race' && p.dead <= 0 && !p.finished) { // "wrong way"
-      const cp = g.track.cps[p.nextCp], dx = cp.x - p.x, dy = cp.y - p.y;
-      const sp = Math.hypot(p.vx, p.vy), d = Math.hypot(dx, dy) || 1;
-      if (sp > 90 && (p.vx * dx + p.vy * dy) / (sp * d) < -0.45) p.wrong += dt;
+      if (Math.hypot(p.vx, p.vy) > 90 && headingOn(g, p) < -0.45) p.wrong += dt;
       else p.wrong = Math.max(0, p.wrong - dt * 3);
     }
     if (p.gone && (!g.spec || g.spec.gone)) g.spec = g.order.find(function (s) { return !s.gone; }) || null;
@@ -878,10 +901,30 @@
     save();
   };
 
-  /* Pilot name: a real HTML text field, so phones bring up their keyboard. */
-  G.editName = function () {
+  /*
+   * Pilot name: a real HTML text field, so phones bring up their keyboard.
+   * `invite` (opened from an invite link: { code, loan }): the box says which
+   * room the player is joining, and JOIN takes them there (see RR.mp.followInvite).
+   */
+  G.editName = function (invite) {
     const box = document.getElementById('namebox'), field = document.getElementById('pilot');
     if (!box || !field || this.state !== 'title') return;
+    const say = function (id, words) { const e = document.getElementById(id); if (e) e.textContent = words; };
+    say('nametitle', invite ? 'JOIN ROOM ' + invite.code : 'PILOT NAME');
+    say('namehelp', invite ? 'Your pilot name in the race. Letters and numbers, up to 10.' +
+      (invite.loan ? ' You are lent a Phoenix with every stat and powerup maxed out.' : '') : 'Shown on the world leaderboard. Letters and numbers, up to 10.');
+    say('nameok', invite ? 'JOIN' : 'OK');
+    say('namecancel', invite ? 'NOT NOW' : 'CANCEL');
+    // joining from an invite link: the autopilot, on or off, as the hangar has it to start with
+    const autoRow = document.getElementById('autorow'), pick = document.getElementById('autopick'), autoHelp = document.getElementById('autohelp');
+    if (autoRow && pick) {
+      autoRow.hidden = !invite;
+      pick.checked = !!this.autopilot;
+      if (autoHelp) {
+        autoHelp.hidden = !invite;
+        autoHelp.textContent = 'On: it flies the race, you pick the lane and fight. Off: you steer.';
+      }
+    }
     field.value = this.name;
     box.hidden = false;
     RR.input.typing = true;
@@ -893,14 +936,18 @@
     const box = document.getElementById('namebox'), field = document.getElementById('pilot');
     if (!box || box.hidden) return;
     if (keep) {
-      const n = RR.net.cleanName(field.value);
+      const n = RR.net.cleanName(field.value), pick = document.getElementById('autopick');
+      if (RR.mp.invite && pick) { this.autopilot = pick.checked; save(); } // JOIN from an invite link: the autopilot as they chose
       if (n) { this.name = n; save(); RR.audio.sfx('confirm'); }
     }
     field.blur();
     box.hidden = true;
     RR.input.typing = false;
     RR.input.focus(); // keys back to the game
+    if (RR.mp.invite) RR.mp.followInvite(keep); // from an invite link: JOIN goes to the room, NOT NOW stays here
   };
+  /** A short message across the middle of the screen. */
+  G.note = function (words) { toast(this, words); };
   G.pause = function () {
     if (this.online) { this.mpMenu = !this.mpMenu; return; } // online the race goes on: a menu instead
     if (this.state !== 'play') return;
@@ -935,6 +982,24 @@
     }
     RR.audio.sfx('select');
     this.startRace(true);
+    save();
+  };
+  /**
+   * Are course `i`'s weapon crates out? Each course can be switched (and is
+   * remembered); until it is, it is as it was designed: weapons on, except
+   * on a course made without them (`weapons: false`, the Indy-Galactic 500).
+   */
+  G.weaponsOn = function (i) {
+    const t = RR.TRACKS[i] || RR.TRACKS[0];
+    return t.id in this.arms ? this.arms[t.id] : t.weapons !== false;
+  };
+  /** WEAPONS ON / OFF on the menu, for the course on it. */
+  G.toggleWeapons = function () {
+    const t = RR.TRACKS[this.trackIdx];
+    if (!t) return;
+    this.arms[t.id] = !this.weaponsOn(this.trackIdx);
+    RR.audio.sfx('select');
+    this.startRace(true); // (the race behind the menu shows it)
     save();
   };
   G.setDiff = function (d) {
@@ -1118,6 +1183,9 @@
     if (g.combat) {
       const sp = arenaSpawn(s, g);
       s.x = sp.x; s.y = sp.y; s.angle = sp.a;
+    } else if (g.track.lane && s.cpCount > 0) { // a walled lane: back on it where the wreck was, facing the way round
+      const L = g.track.lane, a = L.at(s.x, s.y), p = L.point(a.s, clamp(a.d, -L.gap, L.gap));
+      s.x = p.x; s.y = p.y; s.angle = Math.atan2(p.ty, p.tx);
     } else if (s.cpCount > 0) {
       const c = cps[(s.nextCp + N - 1) % N], n = cps[s.nextCp];
       s.x = c.x; s.y = c.y; s.angle = Math.atan2(n.y - c.y, n.x - c.x);
@@ -1307,7 +1375,8 @@
 
   /** What the player sees and hears when their own deferral goes through. */
   function deferFx(g, p, cp) {
-    ringFx(g, cp.x, cp.y, Art.DONUT_RC + 26, Art.DONUT_RC - 12, 0.4, PAL.violet);
+    const r = g.track.donutR, k = g.track.donut; // (the course's donut size)
+    ringFx(g, cp.x, cp.y, r + 26 * k, r - 12 * k, 0.4, PAL.violet);
     ringFx(g, p.x, p.y, 8, 40, 0.35, PAL.violet);
     burst(g, p.x, p.y, 16, 150, FX.ion, 0.5);
     banner(g, 'GATE DEFERRED!', PAL.violet, 1.2, 3);
@@ -1477,11 +1546,11 @@
   }
 
   function updateShots(g, dt) {
-    const shots = g.shots, planets = g.track.planets;
+    const shots = g.shots, planets = g.track.planets, lane = g.track.lane;
     for (let i = shots.length - 1; i >= 0; i--) {
       const b = shots[i];
       b.life -= dt;
-      let dead = b.life <= 0, hitShip = null, hitRock = null;
+      let dead = b.life <= 0, hitShip = null, hitRock = null, hitWall = false;
 
       if (b.type === 'missile') {
         if (b.target && b.target.dead > 0) b.target = null;
@@ -1508,6 +1577,7 @@
           if (dx * dx + dy * dy < p.r * p.r) { dead = true; break; }
         }
       }
+      if (!dead && lane && Math.abs(lane.at(b.x, b.y).d) > lane.w / 2) { dead = true; hitWall = true; } // a lane's walls stop shots
       if (!dead) {
         for (const a of g.rocks) {
           if (a.dead) continue;
@@ -1541,6 +1611,7 @@
       } else if (b.life > 0) {
         if (hitShip) { zap(hitShip, g, b.dmg, 0, b.vx * 0.1, b.vy * 0.1, b.owner); snd(g, 'hit', b.x, b.y); }
         else if (hitRock) damageRock(g, hitRock, 1);
+        else if (hitWall) { burst(g, b.x, b.y, 5, 90, FX.rock, 0.35); snd(g, 'rock', b.x, b.y, 0.4); }
         burst(g, b.x, b.y, 6, 110, FX.spark, 0.3);
       }
     }
@@ -1791,6 +1862,27 @@
       else if (s.y > b.y1) { s.vy -= (s.y - b.y1) * 5 * dt; s.out = true; }
     }
 
+    // a walled lane (see tracks.js): its walls are its edges, exactly; a ship that reaches one bounces off it
+    const lane = g.track.lane;
+    if (lane) {
+      const at = lane.at(s.x, s.y), lim = lane.w / 2 - C.SHIP_R;
+      if (Math.abs(at.d) > lim) {
+        const side = at.d > 0 ? 1 : -1, wx = at.nx * side, wy = at.ny * side; // (into the wall)
+        const over = Math.abs(at.d) - lim, vn = s.vx * wx + s.vy * wy;
+        s.x -= wx * over; s.y -= wy * over;
+        if (vn > 0) {
+          s.vx -= 1.4 * vn * wx; s.vy -= 1.4 * vn * wy;
+          s.vx *= 0.96; s.vy *= 0.96;
+          if (vn > 60) { // a scrape is free; a hard knock dents the hull
+            if (vn > 110) hurt(s, g, (vn - 110) * 0.08);
+            burst(g, s.x + wx * C.SHIP_R, s.y + wy * C.SHIP_R, 8, 110, FX.rock, 0.4);
+            snd(g, 'bump', s.x, s.y, clamp(vn / 260, 0.25, 1));
+            if (s === g.player && !g.demo) { g.shake = Math.max(g.shake, clamp(vn / 50, 1, 6)); RR.input.buzz(25); }
+          }
+        }
+      }
+    }
+
     // planets are solid
     for (const p of planets) {
       const dx = s.x - p.x, dy = s.y - p.y, min = p.r + C.SHIP_R, d2 = dx * dx + dy * dy;
@@ -1890,7 +1982,7 @@
     award(g, s.place); // (saves)
     recordGame(g, 'race', s.place, s.place === 1, false);
     RR.net.submit(id, {
-      name: g.name, pid: g.pid, time: s.finishTime, lap: s.bestLap, diff: g.diffIdx, place: s.place,
+      name: g.name, pid: g.pid, time: s.finishTime, lap: s.bestLap, diff: g.diffIdx, place: s.place, auto: !!s.autoUsed,
       setup: { ship: s.setup.ship, stats: s.setup.stats.slice(), items: Object.assign({}, s.used), levels: s.setup.levels },
     });
   }
@@ -1902,9 +1994,10 @@
     if (s.ai) s.ai.stuckN = 0;
     if (isP) {
       RR.audio.sfx('cp');
-      ringFx(g, cp.x, cp.y, Art.DONUT_RC - 12, Art.DONUT_RC + 26, 0.35, PAL.yellow);
+      const dr = g.track.donutR, k = g.track.donut; // (the course's donut size)
+      ringFx(g, cp.x, cp.y, dr - 12 * k, dr + 26 * k, 0.35, PAL.yellow);
       for (let i = 0; i < 40; i++) {
-        const a = Math.random() * TAU, r = Art.DONUT_RC + (Math.random() - 0.5) * 10, v = 60 + Math.random() * 140;
+        const a = Math.random() * TAU, r = dr + (Math.random() - 0.5) * 10 * k, v = 60 + Math.random() * 140;
         part(g, cp.x + Math.cos(a) * r, cp.y + Math.sin(a) * r, Math.cos(a) * v, Math.sin(a) * v,
           0.4 + Math.random() * 0.5, 2, FX.confetti[i % 6], 2, 1);
       }
@@ -1927,7 +2020,7 @@
   }
 
   function updateCheckpoints(g) {
-    const cps = g.track.cps, rr = C.CP_R * C.CP_R;
+    const cps = g.track.cps, r = g.track.cpR || C.CP_R, rr = r * r; // (some courses count a brush with the donut)
     for (const s of g.ships) {
       if (s.dead > 0) continue;
       const cp = cps[s.nextCp], dx = s.x - cp.x, dy = s.y - cp.y;
@@ -1936,9 +2029,14 @@
   }
 
   function rank(g) {
-    const cps = g.track.cps;
+    const cps = g.track.cps, lane = g.track.lane;
     for (const s of g.ships) {
       const cp = cps[s.nextCp];
+      if (lane) { // a walled lane: how far along it from the last gate to the next (its gates are far apart)
+        const from = cps[(s.nextCp + cps.length - 1) % cps.length].s, wrap = function (v) { return ((v % lane.lap) + lane.lap) % lane.lap; };
+        s.progress = s.cpCount + clamp(wrap(lane.at(s.x, s.y).s - from) / (wrap(cp.s - from) || lane.lap), 0, 1) * 0.999;
+        continue;
+      }
       const seg = s.cpCount === 0 ? 420 : cp.segLen;
       s.progress = s.cpCount + (1 - clamp(Math.hypot(cp.x - s.x, cp.y - s.y) / seg, 0, 1)) * 0.999;
     }
@@ -2694,7 +2792,7 @@
   }
 
   function think(s, g, dt) {
-    const ai = s.ai, inp = s.input, tr = g.track, cps = tr.cps, N = cps.length;
+    const ai = s.ai, inp = s.input, tr = g.track;
     inp.turn = 0; inp.thrust = 0; inp.brake = 0; inp.fire = false; inp.aim = null;
     if (g.phase !== 'race' || s.dead > 0) return;
     if (g.ctf) { thinkCTF(s, g, dt); return; }
@@ -2706,54 +2804,151 @@
       s.speedMult = ai.skill * (1 - ai.rubber * clamp((s.progress - ref.progress) / 1.5, -1, 1));
     } else s.speedMult = ai.skill;
 
-    const cp = cps[s.nextCp];
-    if (ai.cpFor !== s.cpCount) {
-      ai.cpFor = s.cpCount;
-      const a = Math.random() * TAU, m = Math.random() * 18;
-      ai.ox = Math.cos(a) * m; ai.oy = Math.sin(a) * m;
-    }
-    const cdx = cp.x + ai.ox - s.x, cdy = cp.y + ai.oy - s.y, cdist = Math.hypot(cdx, cdy) || 1;
-    let dx = cdx, dy = cdy, dist = cdist;
+    if (tr.lane) { // a walled lane: keep to one of its seven lanes, moving over for a pickup or round a slower ship
+      ai.raceLaneT = (ai.raceLaneT || 0) - dt; // (a brain made elsewhere may have no lane yet: the middle)
+      if (ai.raceLaneT <= 0) { ai.raceLaneT = 0.25; ai.raceLane = pickLane(s, g, ai); }
+      cruise(s, g, ai, dt, ai.raceLane * tr.lane.gap, false);
+    } else cruise(s, g, ai, dt, 0, true);
+    if (s.dead > 0) return; // (towed)
 
-    // detour for a pickup that is nearly on the racing line
-    ai.pickT -= dt;
-    if (ai.pickT <= 0) {
-      ai.pickT = 0.2;
-      ai.pick = choosePickup(s, g, cdx / cdist, cdy / cdist, cdist);
-    }
-    if (ai.pick && ai.pick.on) {
-      dx = ai.pick.x - s.x; dy = ai.pick.y - s.y; dist = Math.hypot(dx, dy) || 1;
-    }
-    let ux = dx / dist, uy = dy / dist;
+    aiFire(s, g, dt);
+  }
+
+  /**
+   * Fly ship s round the course, setting its turn, thrust and brake: the
+   * rivals' driving, and the player's autopilot. `st` keeps its state between
+   * steps (a rival's brain, or the autopilot's); `off` is how far right of the
+   * racing line to keep (a lane), `detour` whether to swing over for a pickup
+   * nearly on the way. On a walled lane it follows the lane round; elsewhere
+   * it flies gate to gate, easing back to each gate's middle as it comes, so
+   * it never misses one.
+   */
+  function cruise(s, g, st, dt, off, detour) {
+    const inp = s.input, tr = g.track, cps = tr.cps, N = cps.length, cp = cps[s.nextCp];
     const speed = Math.hypot(s.vx, s.vy);
-
-    dodge(s, g, ux, uy, dist, ai.margin);
-    ux = steer.x; uy = steer.y;
+    let dx, dy, gx = 0, gy = 0, gdist = 1;
+    if (tr.lane) {
+      // a point in the lane ahead (not so far ahead that it cuts the ends); aiming ahead cuts inside a turn, so aim
+      // that much further out again, by how far off the lane the ship is, to keep to it (and its pickups) all the way round
+      const here = tr.lane.at(s.x, s.y), back = clamp((off - here.d) * LANE_PULL, -LANE_PULL_MAX, LANE_PULL_MAX);
+      const ahead = tr.lane.point(here.s + 90 + speed * 0.22, off + back);
+      dx = ahead.x - s.x; dy = ahead.y - s.y;
+    } else {
+      if (st.cpFor !== s.cpCount) { // a rival aims a little off each gate's middle, as a person would
+        st.cpFor = s.cpCount;
+        const a = Math.random() * TAU, m = s.ai ? Math.random() * 18 : 0;
+        st.ox = Math.cos(a) * m; st.oy = Math.sin(a) * m;
+      }
+      gx = cp.x + st.ox - s.x; gy = cp.y + st.oy - s.y; gdist = Math.hypot(gx, gy) || 1;
+      const k = off * clamp((gdist - 110) / 260, 0, 1); // a lane: to the right of the way there, back to the middle by the gate
+      dx = gx - (gy / gdist) * k; dy = gy + (gx / gdist) * k;
+      // detour for a pickup that is nearly on the racing line
+      if (detour) {
+        st.pickT -= dt;
+        if (st.pickT <= 0) { st.pickT = 0.2; st.pick = choosePickup(s, g, gx / gdist, gy / gdist, gdist); }
+        if (st.pick && st.pick.on) { dx = st.pick.x - s.x; dy = st.pick.y - s.y; }
+      }
+    }
+    const dist = Math.hypot(dx, dy) || 1;
+    dodge(s, g, dx / dist, dy / dist, dist, st.margin);
+    const ux = steer.x, uy = steer.y;
 
     // aim a little against our own sideways drift, then turn towards that
     const want = Math.atan2(uy * 330 - s.vy * 0.45, ux * 330 - s.vx * 0.45);
     const diff = angDiff(want, s.angle), ad = Math.abs(diff);
     inp.turn = clamp(diff * 6, -1, 1);
     inp.thrust = ad > 1.7 ? 0 : ad > 1 ? 0.45 : 1;
+    inp.brake = 0;
 
-    // brake for sharp corners
-    const nx = cps[(s.nextCp + 1) % N];
-    const corner = Math.abs(angDiff(Math.atan2(nx.y - cp.y, nx.x - cp.x), Math.atan2(cdy, cdx)));
-    if (corner > 0.9 && cdist < 70 + speed * 0.7) {
-      const target = 300 - 130 * clamp((corner - 0.9) / 1.6, 0, 1);
-      if (speed > target) { inp.thrust = 0; if (speed > target + 45) inp.brake = 1; }
+    // brake for sharp corners (a walled lane has none)
+    if (!tr.lane) {
+      const nx = cps[(s.nextCp + 1) % N];
+      const corner = Math.abs(angDiff(Math.atan2(nx.y - cp.y, nx.x - cp.x), Math.atan2(gy, gx)));
+      if (corner > 0.9 && gdist < 70 + speed * 0.7) {
+        const target = 300 - 130 * clamp((corner - 0.9) / 1.6, 0, 1);
+        if (speed > target) { inp.thrust = 0; if (speed > target + 45) inp.brake = 1; }
+      }
     }
 
-    // unstick: back off, and if that keeps failing, call for a tow
-    if (speed < 24 && s.stun <= 0) ai.stuck += dt; else ai.stuck = Math.max(0, ai.stuck - dt * 2);
-    if (ai.stuck > 1.2) {
-      ai.stuck = 0; ai.rev = 0.7; ai.revTurn = Math.random() < 0.5 ? -1 : 1;
-      if (++ai.stuckN > 4) { destroy(s, g); return; }
+    // unstick: back off, and (a rival) if that keeps failing, call for a tow
+    if (speed < 24 && s.stun <= 0) st.stuck += dt; else st.stuck = Math.max(0, st.stuck - dt * 2);
+    if (st.stuck > 1.2) {
+      st.stuck = 0; st.rev = 0.7; st.revTurn = Math.random() < 0.5 ? -1 : 1;
+      if (++st.stuckN > 4 && s.ai) { destroy(s, g); return; }
     }
-    if (ai.rev > 0) { ai.rev -= dt; inp.thrust = 0; inp.brake = 1; inp.turn = ai.revTurn; }
-
-    aiFire(s, g, dt);
+    if (st.rev > 0) { st.rev -= dt; inp.thrust = 0; inp.brake = 1; inp.turn = st.revTurn; }
   }
+
+  /**
+   * A rival on a walled lane: which lane to keep to. Over to a pickup it
+   * wants a little way ahead; round a slower ship just ahead in its lane; now
+   * and then over for no reason; otherwise where it is.
+   */
+  function pickLane(s, g, ai) {
+    const L = g.track.lane, here = L.at(s.x, s.y), wrap = function (v) { return ((v % L.lap) + L.lap) % L.lap; };
+    const now = ai.raceLane || 0;
+    const speed = Math.hypot(s.vx, s.vy);
+    let best = null;
+    for (const p of g.pickups) {
+      if (!p.on || (p.kind === 'W' ? !!s.weapon : p.type === 'defer' || (p.type === 'repair' && s.hp > 80) || (p.type === 'shield' && s.shield > 0))) continue;
+      const a = L.at(p.x, p.y), ahead = wrap(a.s - here.s);
+      if (ahead > 120 && ahead < 650 && (!best || ahead < best.ahead)) best = { ahead: ahead, lane: clamp(Math.round(a.d / L.gap), -LANES, LANES) };
+    }
+    if (best) return best.lane;
+    for (const o of g.ships) {
+      if (o === s || o.dead > 0 || o.gone) continue;
+      const a = L.at(o.x, o.y), ahead = wrap(a.s - here.s);
+      if (ahead > 20 && ahead < 170 && Math.abs(a.d - now * L.gap) < L.gap * 0.8 && Math.hypot(o.vx, o.vy) < speed) {
+        const by = Math.random() < 0.5 ? -2 : 2; // two lanes over, whichever way there is room
+        return Math.abs(now + by) <= LANES ? now + by : now - by;
+      }
+    }
+    return Math.random() < 0.01 ? Math.floor(Math.random() * (2 * LANES + 1)) - LANES : now;
+  }
+
+  /**
+   * The autopilot, chosen in the hangar (on unless the player turns it off):
+   * in a Grand Prix it flies the player's ship round the course, keeping to
+   * one of seven lanes, so the player can fight. On a touch screen the lane
+   * slider is the only control: the ship flies in the lane under the thumb.
+   * LEFT and RIGHT (keys, the pad) move it a lane over per push, and on
+   * across the lanes while held. BRAKE still brakes; firing, aiming and the
+   * gate deferral stay the player's. Off, a Grand Prix is flown by hand.
+   * (Fights, with no course to follow, always are.) Takes the controls as
+   * read and returns the ones to fly with, marked `auto` (online the server
+   * is told, and a time it flew says so on the tables).
+   */
+  const LANES = 3, GATE_GAP = 30; // lanes either side of the middle (seven in all); their spacing on a course of gates
+  const LANE_PULL = 1.5, LANE_PULL_MAX = 30; // on a walled lane: how much further out to aim per pixel off the lane, and at most
+  const LANE_REPEAT = 0.3, LANE_EVERY = 0.14; // a held key: one lane at once, then on after this long, one lane every so often
+  G.LANES = LANES;
+  G.autoOn = function () { return this.autopilot && this.mode === 'race' && !this.demo; };
+  /** The hangar's AUTOPILOT: on or off (remembered). */
+  G.toggleAutopilot = function () {
+    this.autopilot = !this.autopilot;
+    RR.audio.sfx('select');
+    save();
+  };
+  G.autopilotInput = function (s, inp, dt) {
+    const g = this;
+    if (!g.autoOn() || g.phase !== 'race' || s.dead > 0 || s.finished) return inp;
+    const st = s.pilot || (s.pilot = { lane: 0, held: 0, rep: 0, margin: 6, stuck: 0, stuckN: 0, rev: 0, revTurn: 1, cpFor: -1, ox: 0, oy: 0 });
+    const go = function (lane) { lane = clamp(lane, -LANES, LANES); if (lane !== st.lane) { st.lane = lane; RR.audio.sfx('select'); } };
+    if (inp.slideAt != null) { go(Math.round(inp.slideAt * LANES)); st.held = 0; } // the lane slider: the lane under the thumb
+    else { // a key (or the pad) held left or right: a lane over at once, then on across the lanes while it is held
+      const dir = inp.turn < -0.5 ? -1 : inp.turn > 0.5 ? 1 : 0;
+      if (dir && dir !== st.held) { go(st.lane + dir); st.held = dir; st.rep = LANE_REPEAT; }
+      else if (dir) { st.rep -= dt; if (st.rep <= 0) { go(st.lane + dir); st.rep = LANE_EVERY; } }
+      else if (Math.abs(inp.turn) < 0.3) st.held = 0;
+    }
+    cruise(s, g, st, dt, st.lane * (g.track.lane ? g.track.lane.gap : GATE_GAP), false);
+    s.autoUsed = true; // (the high score tables say a time was flown on the autopilot)
+    const brake = inp.brake > 0;
+    return {
+      turn: s.input.turn, thrust: brake ? 0 : s.input.thrust, brake: brake ? 1 : s.input.brake,
+      fire: inp.fire, aim: inp.aim, stick: inp.stick, keyAim: inp.keyAim, auto: true,
+    };
+  };
 
   /* --------------------------------------------------------- fx + camera */
 
@@ -2798,7 +2993,8 @@
       if (s.ai) think(s, g, dt);
       else if (s.remote) continue; // online: another player's ship, drawn from the server's snapshots
       else {
-        const inp = s.netInput || RR.input.read(s);
+        const own = !s.netInput && RR.input.read(s); // (online, a player's screen has flown the autopilot already)
+        const inp = s.netInput || (s === g.player ? g.autopilotInput(s, own, dt) : own);
         s.input.turn = inp.turn; s.input.thrust = inp.thrust; s.input.brake = inp.brake; s.input.fire = inp.fire;
         s.input.aim = inp.aim; s.input.stick = inp.stick; s.input.keyAim = !!inp.keyAim;
       }
@@ -2820,12 +3016,18 @@
     // "wrong way" when the player keeps flying away from the next gate
     const p = g.player;
     if (!g.demo && !g.combat && racing && p.dead <= 0) {
-      const cp = g.track.cps[p.nextCp], dx = cp.x - p.x, dy = cp.y - p.y;
-      const sp = Math.hypot(p.vx, p.vy), d = Math.hypot(dx, dy) || 1;
-      if (sp > 90 && (p.vx * dx + p.vy * dy) / (sp * d) < -0.45) p.wrong += dt;
+      if (Math.hypot(p.vx, p.vy) > 90 && headingOn(g, p) < -0.45) p.wrong += dt;
       else p.wrong = Math.max(0, p.wrong - dt * 3);
     }
     updateCamera(g, dt);
+  }
+
+  /** How much ship p is flying the right way (1: straight on, -1: straight back): at its next gate, or round a walled lane. */
+  function headingOn(g, p) {
+    const sp = Math.hypot(p.vx, p.vy) || 1, lane = g.track.lane;
+    if (lane) { const a = lane.at(p.x, p.y); return (p.vx * a.tx + p.vy * a.ty) / sp; }
+    const cp = g.track.cps[p.nextCp], dx = cp.x - p.x, dy = cp.y - p.y;
+    return (p.vx * dx + p.vy * dy) / (sp * (Math.hypot(dx, dy) || 1));
   }
 
   /** One fixed simulation step. */
@@ -2871,9 +3073,12 @@
 
     if (hit.full) g.fullscreen();
     if (g.state === 'title') {
-      if (hit.up || hit.down) { g.menuRow = (g.menuRow + (hit.up ? 2 : 1)) % 3; RR.audio.sfx('select'); }
+      // event, course (or arena), rivals, and in a Grand Prix the course's weapons
+      const rows = g.modeIdx === 0 ? 4 : 3;
+      if (g.menuRow >= rows) g.menuRow = rows - 1;
+      if (hit.up || hit.down) { g.menuRow = (g.menuRow + (hit.up ? rows - 1 : 1)) % rows; RR.audio.sfx('select'); }
       const d = hit.left ? -1 : hit.right ? 1 : 0;
-      if (d) { if (g.menuRow === 0) g.setMode(d); else if (g.menuRow === 1) g.setTrack(d); else g.setDiff(d); }
+      if (d) { if (g.menuRow === 0) g.setMode(d); else if (g.menuRow === 1) g.setTrack(d); else if (g.menuRow === 2) g.setDiff(d); else g.toggleWeapons(); }
       if (hit.ok || hit.fire) g.begin();
       else if (hit.name) g.editName();
       else if (hit.board) g.showBoard();
@@ -2881,8 +3086,8 @@
       else if (hit.hangar) g.openHangar();
       else if (hit.online && RR.mp.available()) RR.mp.open();
     } else if (g.state === 'hangar') {
-      // row 0 is the ship, rows 1.. its stats; then (on the powerups page) BUY, and a row per powerup
-      const buy = STATS.length + 1, rows = buy + 1 + POWER.length;
+      // row 0 is the ship, rows 1.. its stats, then AUTOPILOT; then (on the powerups page) BUY, and a row per powerup
+      const auto = STATS.length + 1, buy = auto + 1, rows = buy + 1 + POWER.length;
       if (hit.up || hit.down) {
         g.hangarRow = (g.hangarRow + (hit.up ? rows - 1 : 1)) % rows;
         g.hangarPage = g.hangarRow < buy ? 'ship' : 'power';
@@ -2891,6 +3096,7 @@
       const d = hit.left ? -1 : hit.right ? 1 : 0, row = g.hangarRow;
       if (d) {
         if (row === 0) g.hangarBrowse(d);
+        else if (row === auto) g.toggleAutopilot();
         else if (row < buy) g.spend(g.hangarShip, row - 1, d);
         else if (row === buy) { if (d > 0) g.buyUpgrade(); else RR.audio.sfx('deny'); }
         else g.powerSpend(POWER[row - buy - 1].id, d);
@@ -2935,7 +3141,9 @@
   /** Called once per animation frame with the real elapsed time. */
   G.frame = function (dt) {
     const g = this, I = RR.input;
-    I.updateTouch(g.state === 'play' && I.touchMode ? RR.touchLayout(g.W, g.H, g.inset) : null, g.ui);
+    const TL = g.state === 'play' && I.touchMode ? RR.touchLayout(g.W, g.H, g.inset) : null;
+    if (TL && g.autoOn()) { TL.noGas = true; TL.laneSlide = true; } // (the autopilot runs the engine; the lane slider is the only control)
+    I.updateTouch(TL, g.ui);
     if (g.state === 'play') I.updateAim(dt, g.player);
     if (g.state === 'layout') dragControls(g);
     if (!I.typing) { I.pollPad(); handleUI(g); }

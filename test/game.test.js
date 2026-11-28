@@ -13,7 +13,7 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const http = require('http');
-const { createApp } = require('../server');
+const { createApp, onlineRecorder } = require('../server');
 const { memoryStore } = require('../lib/store');
 
 let chromium = null;
@@ -95,6 +95,220 @@ test('an autopilot and the rivals finish every course', { skip }, async () => {
     }
     assert.deepStrictEqual(errors, []);
   } finally { await ctx.close(); }
+});
+
+test('weapons on or off for each course: WEAPONS beside RIVALS on the menu (keys or a tap), remembered per course; off, a race has no weapon crates', { skip }, async () => {
+  const { page, ctx, errors } = await openGame();
+  const indy = await page.evaluate(() => RR.TRACKS.findIndex((t) => t.id === 'indy'));
+  const tap = async (label) => {
+    const u = await page.evaluate((l) => RR.game.ui.find((b) => b.label === l) || null, label);
+    assert.ok(u, 'a button "' + label + '"');
+    const box = await page.locator('#hud').boundingBox(), k = box.width / await page.evaluate(() => RR.game.W);
+    await page.mouse.click(box.x + (u.x + u.w / 2) * k, box.y + (u.y + u.h / 2) * k);
+    await page.waitForTimeout(80);
+  };
+  const crates = () => page.evaluate(() => RR.game.pickups.filter((p) => p.kind === 'W').length);
+  try {
+    // the Indy-Galactic 500 starts with weapons off; the other courses on
+    await page.evaluate((i) => { const g = RR.game; g.modeIdx = 0; g.trackIdx = i; g.menuRow = 0; g.startRace(true); }, indy);
+    assert.deepStrictEqual(await page.evaluate(() => RR.TRACKS.map((t, i) => RR.game.weaponsOn(i))), [true, true, true, false]);
+    // UP from EVENT goes round to WEAPONS (the fourth row in a Grand Prix); RIGHT switches it on
+    await page.keyboard.press('ArrowUp');
+    await page.waitForTimeout(60);
+    assert.strictEqual(await page.evaluate(() => RR.game.menuRow), 3);
+    await page.keyboard.press('ArrowRight');
+    await page.waitForTimeout(60);
+    assert.strictEqual(await page.evaluate((i) => RR.game.weaponsOn(i), indy), true);
+    assert.ok(await crates() > 0, 'the race behind the menu shows the crates');
+    // a tap on ON / OFF switches Lunar Loop's off, and only Lunar Loop's
+    await page.evaluate(() => { RR.game.trackIdx = 0; RR.game.startRace(true); });
+    await page.waitForTimeout(60);
+    await tap('WEAPONS');
+    assert.deepStrictEqual(await page.evaluate(() => RR.TRACKS.map((t, i) => RR.game.weaponsOn(i))), [false, true, true, true]);
+    assert.deepStrictEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('rocketracer.v1')).arms), { indy: true, lunar: false }, 'remembered, per course');
+    // a race on Lunar Loop now: no crates, and the power-ups are still there
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => RR.game.state === 'play');
+    assert.strictEqual(await crates(), 0);
+    assert.ok(await page.evaluate(() => RR.game.pickups.length > 0));
+    // after a reload, still so
+    await page.reload();
+    await page.waitForFunction(() => window.RR && RR.game && RR.game.state === 'title');
+    assert.deepStrictEqual(await page.evaluate(() => RR.TRACKS.map((t, i) => RR.game.weaponsOn(i))), [false, true, true, true]);
+    // a fight has no WEAPONS row (its weapons are the point): three rows, and UP from EVENT goes to RIVALS
+    await page.evaluate(() => { const g = RR.game; g.modeIdx = 1; g.menuRow = 0; g.startRace(true); });
+    await page.waitForTimeout(60);
+    assert.ok(!(await page.evaluate(() => RR.game.ui.some((b) => b.label === 'WEAPONS'))));
+    await page.keyboard.press('ArrowUp');
+    await page.waitForTimeout(60);
+    assert.strictEqual(await page.evaluate(() => RR.game.menuRow), 2);
+    assert.deepStrictEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+test('the top 10 marks a time set in a lent rocket (a gold star by the name, LENT on the card) and one the autopilot flew (a steering wheel in SETUP, AUTOPILOT on the card), with a key', { skip }, async () => {
+  // a server of our own, with a lent time recorded the way the multiplayer server records one
+  const store = memoryStore();
+  const own = http.createServer(createApp(store));
+  await new Promise((r) => own.listen(0, '127.0.0.1', r));
+  const record = onlineRecorder(store, () => {});
+  const maxed = { ship: 'phoenix', stats: [10, 10, 10, 10, 10], items: { nitro: 6, missile: 1 }, levels: { nitro: 3, missile: 3, shield: 3 } };
+  await record({ track: 'indy', pid: 'lent-pid-0001', name: 'ZED', time: 60.25, lap: 11.5, diff: 1, place: 1, setup: maxed, lent: true });
+  await record({ track: 'indy', pid: 'own-pid-00002', name: 'OWN', time: 66.5, lap: 12.5, diff: 1, place: 1, setup: { ship: 'sparrow', stats: [3, 3, 3, 3, 3], items: {}, levels: {} }, auto: true });
+  const { page, ctx, errors } = await openGame(null, 'http://127.0.0.1:' + own.address().port);
+  try {
+    await page.waitForFunction(() => RR.net.online);
+    await page.evaluate(() => { const g = RR.game; g.modeIdx = 0; g.trackIdx = RR.TRACKS.findIndex((t) => t.id === 'indy'); g.startRace(true); });
+    await page.keyboard.press('KeyT');
+    await page.waitForFunction(() => RR.game.boardShown && RR.game.boardShown.id === 'indy' && RR.game.boardShown.rows.length === 2, null, { timeout: 5000 });
+    assert.deepStrictEqual(await page.evaluate(() => [RR.game.boardShown.rows.map((r) => r[1]), RR.game.boardShown.lent, RR.game.boardShown.auto]), [['ZED', 'OWN'], [1], [2]],
+      'ZED\'s row is starred (lent); OWN\'s has the autopilot\'s wheel');
+    assert.deepStrictEqual(await page.evaluate(() => RR.game.boardRows.map((r) => r.strip.auto)), [false, true]);
+    // ZED's card: LENT by the rocket, and the stats LENT, MAXED OUT (one key a frame, as a person presses them)
+    const press = async (k) => { await page.keyboard.press(k); await page.waitForTimeout(100); };
+    await press('ArrowDown');
+    await press('Enter');
+    await page.waitForFunction(() => RR.game.cardShown && RR.game.boardCard, null, { timeout: 5000 });
+    assert.deepStrictEqual(await page.evaluate(() => [RR.game.boardCard.e.name, RR.game.cardShown.lent, RR.game.cardShown.ship]), ['ZED', true, 'phoenix']);
+    await press('Enter'); // (closes the card; the arrows go on from ZED)
+    await press('ArrowDown');
+    await press('Enter');
+    await page.waitForFunction(() => RR.game.boardCard && RR.game.boardCard.e.name === 'OWN', null, { timeout: 5000 });
+    assert.deepStrictEqual(await page.evaluate(() => [RR.game.cardShown.lent, RR.game.cardShown.auto]), [false, true], 'OWN\'s card: the autopilot flew it');
+    assert.deepStrictEqual(errors, []);
+  } finally { await ctx.close(); own.close(); }
+});
+
+test('the Indy-Galactic 500\'s giant donuts are drawn pixel for pixel at their size, bright and dim, plain and checkered', { skip }, async () => {
+  const { page, ctx, errors } = await openGame();
+  try {
+    await page.evaluate(() => { const g = RR.game; g.modeIdx = 0; g.trackIdx = RR.TRACKS.findIndex((t) => t.id === 'indy'); g.begin(); });
+    await page.waitForTimeout(500); // (a few frames drawn)
+    const art = await page.evaluate(() => {
+      const D = RR.Art.donuts(RR.game.track.donut), U = RR.Art.donut;
+      return { big: [D.rc, D.rt, D.full.width, D.dim.width, D.finFull.width, D.finDim.width], usual: [U.rc, U.rt, U.full.width], same: RR.Art.donuts(1) === U };
+    });
+    assert.deepStrictEqual(art.big, [110, 28, 279, 279, 279, 279], 'two and a half times the usual, every one of the four');
+    assert.deepStrictEqual(art.usual, [44, 11, 113], 'the usual ones as they were');
+    assert.ok(art.same);
+    assert.deepStrictEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+test('a Grand Prix is flown by the autopilot: RIGHT and LEFT change lane (the HUD shows which), the time goes to the world table; switched off in the hangar, it is flown by hand; a fight always is; on a touch screen no GAS in a race on the autopilot', { skip }, async () => {
+  const { page, ctx, errors } = await openGame();
+  try {
+    await page.evaluate(() => { const g = RR.game; g.modeIdx = 0; g.trackIdx = RR.TRACKS.findIndex((t) => t.id === 'indy'); g.startRace(true); });
+    await page.keyboard.press('KeyG'); // (nothing: there is no switch any more)
+    await page.waitForTimeout(80);
+    assert.strictEqual(await page.evaluate(() => RR.game.toast), null);
+    await page.evaluate(() => { window.submitted = []; RR.net.submit = function (id, body) { window.submitted.push([id, body.auto]); }; });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => RR.game.state === 'play');
+    await page.evaluate(() => T.run(5));
+    assert.ok(await page.evaluate(() => Math.hypot(RR.game.player.vx, RR.game.player.vy) > 200), 'flying itself');
+    // the rivals out of the way (they pick their lanes at random, and one alongside would block a lane change)
+    await page.evaluate(() => { for (const s of RR.game.ships) if (s !== RR.game.player) s.dead = 1e9; });
+    // a push of the key, 0.12 s of game time (under the 0.3 s that starts a sweep), whatever the machine's frame rate;
+    // then the ship flies on into the lane, and on to a straight to see where it is (no turn's lean in it); a frame is drawn for the HUD
+    const lane = (key) => page.evaluate(async (key) => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: key }));
+      T.run(0.12);
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: key }));
+      T.run(2.5);
+      const g = RR.game, p = g.player, L = g.track.lane;
+      for (let k = 0; k < 120 * 6 && Math.abs(L.at(p.x, p.y).ty) > 0.01; k++) g.step(1 / 120);
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      return [p.pilot.lane, g.autoShown, Math.round(L.at(p.x, p.y).d / L.gap) + 0]; // (+ 0: no -0)
+    }, key);
+    // LEFT held for 0.3 s of game time: how far the rocket turned
+    const turnLeft = () => page.evaluate(() => {
+      const p = RR.game.player, a = p.angle;
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'ArrowLeft' }));
+      T.run(0.3);
+      window.dispatchEvent(new KeyboardEvent('keyup', { code: 'ArrowLeft' }));
+      return Math.abs(p.angle - a);
+    });
+    assert.deepStrictEqual(await lane('ArrowRight'), [1, 1, 1], 'outside lane: the HUD shows it, and the ship is in it');
+    assert.deepStrictEqual(await lane('ArrowLeft'), [0, 0, 0]);
+    assert.deepStrictEqual(await lane('ArrowLeft'), [-1, -1, -1], 'inside lane');
+    await page.evaluate(() => { let k = 0; while (!RR.game.player.finished && k++ < 120 * 200) RR.game.step(1 / 120); });
+    assert.deepStrictEqual(await page.evaluate(() => [RR.game.player.finished, window.submitted]), [true, [['indy', true]]], 'the time goes to the world table, saying the autopilot flew it');
+
+    // the hangar's AUTOPILOT, switched off (a tap), and remembered: a Grand Prix flown by hand, LEFT turns the rocket,
+    // and the time says the autopilot did not fly it
+    await page.evaluate(() => { const g = RR.game; g.toTitle(); g.openHangar(); });
+    await page.waitForTimeout(100);
+    const sw = await page.evaluate(() => RR.game.ui.find((b) => b.label === 'AUTOPILOT ON - CHANGE LANES') || null);
+    assert.ok(sw, 'the switch, on the ship page');
+    const box = await page.locator('#hud').boundingBox(), kk = box.width / await page.evaluate(() => RR.game.W);
+    await page.mouse.click(box.x + (sw.x + sw.w / 2) * kk, box.y + (sw.y + sw.h / 2) * kk);
+    await page.waitForTimeout(100);
+    assert.deepStrictEqual(await page.evaluate(() => [RR.game.autopilot, JSON.parse(localStorage.getItem('rocketracer.v1')).autopilot,
+      RR.game.ui.some((b) => b.label === 'AUTOPILOT OFF - STEER YOURSELF')]), [false, false, true]);
+    await page.evaluate(() => { const g = RR.game; g.closeHangar(); g.modeIdx = 0; g.trackIdx = 0; window.submitted.length = 0; g.begin(); g.state = 'play'; T.run(4.3); });
+    const turned = await turnLeft();
+    assert.deepStrictEqual(await page.evaluate((t) => [t > 0.3, RR.game.autoOn(), RR.game.autoShown, !!RR.game.player.pilot], turned),
+      [true, false, null, false], 'flown by hand');
+    await page.evaluate(() => { const g = RR.game; g.player.ai = T.ai(); let k = 0; while (!g.player.finished && k++ < 120 * 200) g.step(1 / 120); });
+    assert.deepStrictEqual(await page.evaluate(() => window.submitted), [['lunar', false]], 'the time says: not the autopilot');
+    await page.evaluate(() => { RR.game.autopilot = true; });
+
+    // a fight: LEFT turns the rocket, and no lane panel
+    await page.evaluate(() => { const g = RR.game; g.modeIdx = 1; g.arenaIdx = 0; g.startRace(false); g.state = 'play'; T.run(4.3); for (const s of g.ships) if (s !== g.player) s.dead = 1e9; });
+    const t2 = await turnLeft();
+    const fight = await page.evaluate((t) => ({ turned: t > 0.3, panel: RR.game.autoShown, pilot: !!RR.game.player.pilot }), t2);
+    assert.deepStrictEqual(fight, { turned: true, panel: null, pilot: false }, 'flown by hand');
+    assert.deepStrictEqual(errors, []);
+  } finally { await ctx.close(); }
+
+  // a touch screen: in a race no AUTO and no GAS (a tap where it was does nothing); in a fight, GAS
+  const ph = await phoneRace(null, 'race');
+  try {
+    const look = () => ph.page.evaluate(() => {
+      const g = RR.game, L = RR.touchLayout(g.W, g.H, g.inset);
+      return { auto: g.ui.some((b) => b.label === 'AUTO'), latch: RR.input.gasLatch, gas: [L.gas.x + L.gas.w / 2, L.gas.y + L.gas.h / 2] };
+    });
+    let v = await look();
+    assert.strictEqual(v.auto, false);
+    await ph.down(v.gas); await ph.up();
+    await ph.page.waitForTimeout(100);
+    assert.strictEqual((await look()).latch, false, 'no GAS to tap on');
+    // the lane slider is the only control: the lane under the thumb, kept when it lifts; a drag elsewhere steers nothing,
+    // and the stick's spot is no stick (it is the slider's middle: a tap there does not swap anything)
+    const sl = await ph.page.evaluate(() => { const g = RR.game, L = RR.touchLayout(g.W, g.H, g.inset); return { x: L.slide.x, y: L.slide.y + L.slide.h / 2, w: L.slide.w, k: RR.input.SLIDE_KNOB, steer: [L.steer.x, L.steer.y] }; });
+    const travel = sl.w / 2 - sl.k / 2, mid = sl.x + sl.w / 2;
+    const slideTo = async (f) => { await ph.down([Math.round(mid), sl.y]); await ph.move([Math.round(mid + f * travel), sl.y]); await ph.page.waitForTimeout(150); };
+    await slideTo(1);
+    assert.deepStrictEqual(await ph.page.evaluate(() => [RR.game.player.pilot.lane, RR.game.laneSlider.lane, RR.game.autoShown]), [3, 3, null],
+      'to the right end: the outermost lane, shown on the slider (no AUTO panel by the hull bar on a touch screen)');
+    await ph.move([Math.round(mid - 0.34 * travel), sl.y]); await ph.page.waitForTimeout(150);
+    assert.strictEqual(await ph.page.evaluate(() => RR.game.player.pilot.lane), -1, 'a third of the way left: one lane in');
+    await ph.up(); await ph.page.waitForTimeout(150);
+    assert.deepStrictEqual(await ph.page.evaluate(() => [RR.game.player.pilot.lane, RR.input.touch.slide]), [-1, null], 'let go: the lane stays');
+    const before = await ph.page.evaluate(() => [RR.input.steerSlide, RR.game.player.pilot.lane]);
+    await ph.down([Math.round(v.gas[0] - 160), 40]); await ph.move([Math.round(v.gas[0] - 100), 40]); await ph.page.waitForTimeout(150);
+    assert.strictEqual(await ph.page.evaluate(() => RR.input.touch.drag), null, 'a drag elsewhere is no steering');
+    await ph.up();
+    await ph.down(sl.steer); await ph.up(); await ph.page.waitForTimeout(150);
+    assert.deepStrictEqual(await ph.page.evaluate(() => [RR.input.steerSlide, RR.game.player.pilot.lane]), [before[0], 0],
+      'the stick\'s spot is the slider\'s middle: a tap there is the middle lane, and swaps nothing');
+    assert.strictEqual(await ph.page.evaluate(() => RR.game.autoOn()), true, 'the autopilot flies it');
+    assert.deepStrictEqual(ph.errors, []);
+  } finally { await ph.ctx.close(); }
+  const pf = await phoneRace();
+  try {
+    const v = await pf.page.evaluate(() => { const g = RR.game, L = RR.touchLayout(g.W, g.H, g.inset); return [L.gas.x + L.gas.w / 2, L.gas.y + L.gas.h / 2]; });
+    await pf.down(v); await pf.up();
+    await pf.page.waitForTimeout(100);
+    assert.strictEqual(await pf.page.evaluate(() => RR.input.gasLatch), true, 'a fight: GAS is there, and a tap keeps it on');
+    // a Grand Prix with the hangar's AUTOPILOT off: GAS is back
+    await pf.page.evaluate(() => { const g = RR.game; RR.input.gasLatch = false; g.autopilot = false; g.modeIdx = 0; g.begin(); for (let i = 0; i < 120 * 4.3; i++) g.step(1 / 120); });
+    await pf.down(v); await pf.up();
+    await pf.page.waitForTimeout(100);
+    assert.deepStrictEqual(await pf.page.evaluate(() => [RR.game.autoOn(), RR.input.gasLatch]), [false, true], 'autopilot off: GAS in a race too');
+    assert.deepStrictEqual(pf.errors, []);
+  } finally { await pf.ctx.close(); }
 });
 
 test('zoom changes the world scale but not the HUD, and is remembered', { skip }, async () => {
@@ -300,9 +514,9 @@ test('leaderboard: rows show each pilot\'s rocket and powerups; a click (or the 
     // each row: the rocket, then the powerups most used first (two and a "+" when there are more than three)
     const strips = await page.evaluate(() => RR.game.boardRows.map((r) => r.strip));
     assert.deepStrictEqual(strips, [
-      { ship: 'phoenix', icons: ['nitro', 'missile'], numbers: [], more: 2 },
-      { ship: 'dart', icons: ['nitro'], numbers: [], more: 0 },
-      { ship: 'sparrow', icons: [], numbers: [], more: 0 },
+      { ship: 'phoenix', auto: false, icons: ['nitro', 'missile'], numbers: [], more: 2 },
+      { ship: 'dart', auto: false, icons: ['nitro'], numbers: [], more: 0 },
+      { ship: 'sparrow', auto: false, icons: [], numbers: [], more: 0 },
       null,
     ]);
 
@@ -318,7 +532,7 @@ test('leaderboard: rows show each pilot\'s rocket and powerups; a click (or the 
     await click('PILOT 1');
     let s = await state();
     assert.deepStrictEqual(s.card, { rank: 1, name: 'COMET', shown: {
-      ship: 'phoenix', stats: [8, 9, 7, 6, 5], items: [['nitro', 3], ['missile', 2], ['shield', 1], ['defer', 1]], numbers: [],
+      ship: 'phoenix', lent: false, auto: false, stats: [8, 9, 7, 6, 5], items: [['nitro', 3], ['missile', 2], ['shield', 1], ['defer', 1]], numbers: [],
     } });
     await click('BACK (ENTER)');
     s = await state();
@@ -332,13 +546,13 @@ test('leaderboard: rows show each pilot\'s rocket and powerups; a click (or the 
     assert.strictEqual((await state()).sel, 3, 'up from the top wraps to the bottom');
     await key('Enter');
     s = await state();
-    assert.deepStrictEqual(s.card, { rank: 4, name: 'OLDIE', shown: { ship: null, stats: null, items: [], numbers: [] } }, 'an old row: no setup on record');
+    assert.deepStrictEqual(s.card, { rank: 4, name: 'OLDIE', shown: { ship: null, lent: false, auto: false, stats: null, items: [], numbers: [] } }, 'an old row: no setup on record');
     await key('Escape');
     assert.deepStrictEqual([(await state()).state, (await state()).card], ['board', null]);
     await key('ArrowUp');
     await key('Enter');
     s = await state();
-    assert.deepStrictEqual(s.card, { rank: 3, name: 'ROCKY', shown: { ship: 'sparrow', stats: [3, 3, 3, 3, 3], items: [], numbers: [] } }, 'a clean run');
+    assert.deepStrictEqual(s.card, { rank: 3, name: 'ROCKY', shown: { ship: 'sparrow', lent: false, auto: false, stats: [3, 3, 3, 3, 3], items: [], numbers: [] } }, 'a clean run');
     await key('Enter');
     assert.strictEqual((await state()).card, null, 'Enter closes the card too');
     await key('Escape');
@@ -417,10 +631,16 @@ test('powerup upgrades: events pay credits, credits buy upgrade points, and poin
     assert.deepStrictEqual(await state(), ['power', 150, 0, { shield: 2 }]);
     assert.deepStrictEqual(await page.evaluate(() => RR.game.powerShown.find((x) => x[0] === 'shield')), ['shield', 2], 'the page shows level 2');
     await click('SHIP');
-    // the keyboard: rows run on from the stats into the upgrades; down past FIREPOWER to BUY, then on to EMP
+    // the keyboard: rows run on from the stats into the upgrades; down past FIREPOWER and AUTOPILOT to BUY, then on to EMP
     const press = async (key, n) => { for (let i = 0; i < (n || 1); i++) { await page.keyboard.press(key); await page.waitForTimeout(60); } };
     await press('ArrowDown', 6);
-    assert.strictEqual((await state())[0], 'power', 'past the stats, the page turns to powerups');
+    assert.deepStrictEqual(await page.evaluate(() => [RR.game.hangarPage, RR.game.hangarRow, RR.game.autopilot]), ['ship', 6, true], 'AUTOPILOT, after the stats');
+    await press('ArrowRight'); // (switches it)
+    assert.strictEqual(await page.evaluate(() => RR.game.autopilot), false);
+    await press('ArrowLeft');
+    assert.strictEqual(await page.evaluate(() => RR.game.autopilot), true);
+    await press('ArrowDown');
+    assert.strictEqual((await state())[0], 'power', 'past the ship page, the page turns to powerups');
     await press('ArrowRight'); // BUY
     assert.deepStrictEqual(await state(), ['power', 0, 1, { shield: 2 }]);
     await press('ArrowDown', 7); // NITRO SHIELD REPAIR BLASTER MISSILE MINE EMP
@@ -486,8 +706,8 @@ test('powerup upgrades: an upgraded pick-up is stronger, rivals stay at level 1,
     await page.waitForFunction(() => RR.game.boardRows && RR.game.boardRows.length === 2);
     const strips = await page.evaluate(() => RR.game.boardRows.map((x) => x.strip));
     assert.deepStrictEqual(strips, [
-      { ship: 'phoenix', icons: ['missile', 'nitro'], numbers: [['missile', 3]], more: 0 },
-      { ship: 'dart', icons: ['nitro'], numbers: [], more: 0 },
+      { ship: 'phoenix', auto: false, icons: ['missile', 'nitro'], numbers: [['missile', 3]], more: 0 },
+      { ship: 'dart', auto: false, icons: ['nitro'], numbers: [], more: 0 },
     ]);
     // no underline: the line of pixels just below the row icons has no gold in it
     const gold = await page.evaluate(() => {
@@ -566,9 +786,10 @@ test('gate deferral: E (or the DEFER button on a touch screen) spends one; headi
     assert.deepStrictEqual(errors, []);
   } finally { await ctx.close(); }
 
-  // touch
-  const ph = await phoneRace();
+  // touch (a race: the autopilot flies, so the ship is parked away from the gates while the test looks)
+  const ph = await phoneRace(null, 'race');
   try {
+    await ph.page.evaluate(() => { const g = RR.game, p = g.player, c = g.track.cps[5]; p.x = c.x; p.y = c.y; p.vx = p.vy = 0; p.stun = 30; p.spinRate = 0; });
     const btn = () => ph.page.evaluate(() => !!RR.game.ui.find((u) => u.label === 'DEFER'));
     assert.strictEqual(await btn(), false, 'no button without a deferral');
     await ph.page.evaluate(() => { const p = RR.game.player; p.lap = 1; p.nextCp = 1; p.cpCount = 1; p.defer = 1; });
@@ -1123,11 +1344,13 @@ test('keyboard: holding A or D swings the guns from straight ahead and keeps the
     assert.notStrictEqual(await page.evaluate(() => RR.game.modeIdx), mode0, 'D moves along the menu');
     await page.evaluate((m) => { RR.game.modeIdx = m; }, mode0);
 
-    // a race, holding still with the nose up and a blaster; note each shot's way and the aim it was fired at
+    // a fight (flown by hand: a Grand Prix is the autopilot's), the rivals out of the way, holding still with the
+    // nose up and a blaster; note each shot's way and the aim it was fired at
     await page.evaluate(() => {
-      const g = RR.game; g.modeIdx = 0; T.fresh(0);
+      const g = RR.game; g.modeIdx = 1; g.arenaIdx = 0; g.startRace(false); g.state = 'play'; T.run(4.3);
+      for (const s of g.ships) if (s !== g.player) s.dead = 1e9;
       const p = g.player; p.ai = null; p.weapon = 'blaster'; p.ammo = 999;
-      window.hold = (keepAngle) => { p.x = g.track.cps[3].x; p.y = g.track.cps[3].y; p.vx = p.vy = 0; if (!keepAngle) { p.angVel = 0; p.angle = -Math.PI / 2; } };
+      window.hold = (keepAngle) => { p.x = g.track.center.x; p.y = g.track.center.y; p.vx = p.vy = 0; if (!keepAngle) { p.angVel = 0; p.angle = -Math.PI / 2; } };
       window.hold();
       window.fired = [];
       const push = g.shots.push;
@@ -1200,14 +1423,25 @@ test('keyboard: holding A or D swings the guns from straight ahead and keeps the
 /* --------------------------------------------------------- touch sticks */
 
 /** A phone (or a tablet, given its screen size) with a race under way, and helpers to put thumbs on the screen (game-pixel coordinates). */
-async function phoneRace(viewport) {
+/**
+ * A phone in an event, past the countdown. A dogfight unless `event` says otherwise: the touch controls
+ * fly by hand only in a fight (a Grand Prix is flown by the autopilot), and its rivals are taken out of
+ * the way, so only the test moves anything.
+ */
+async function phoneRace(viewport, event) {
   const { ctx, page, errors } = await openPhone(browser, viewport);
-  await page.evaluate(() => {
+  await page.evaluate((ev) => {
     const g = RR.game;
     g.autoFull = false; g.wantFull = false; // keep the page still for these tests
+    g.modeIdx = RR.MODES.findIndex((m) => m.id === ev);
     g.begin();
     for (let i = 0; i < 120 * 4.3; i++) g.step(1 / 120); // past the countdown
-  });
+    if (g.combat) { // the rivals and the loose rocks out of the way, the player in the arena's clear middle
+      for (const s of g.ships) if (s !== g.player) s.dead = 1e9;
+      g.rocks = [];
+      const p = g.player; p.x = g.track.center.x; p.y = g.track.center.y; p.vx = p.vy = 0; p.angle = 0; p.angVel = 0;
+    }
+  }, event || 'dogfight');
   const cdp = await ctx.newCDPSession(page);
   const box = await page.locator('#hud').boundingBox();
   const k = box.width / await page.evaluate(() => RR.game.W);
@@ -1238,7 +1472,7 @@ test('touch: dragging from anywhere steers that way, and the farther the drag th
 
     // two quite different starting points: the open middle of the screen, and up in a corner
     for (const [sx, sy] of [[Math.round(W * 0.4), Math.round(H * 0.5)], [30, 60]]) {
-      await ph.page.evaluate(() => { const p = RR.game.player; p.vx = p.vy = 0; p.angle = 0; p.angVel = 0; });
+      await ph.page.evaluate(() => { const g = RR.game, p = g.player; p.x = g.track.center.x; p.y = g.track.center.y - 200; p.vx = p.vy = 0; p.angle = 0; p.angVel = 0; });
       await ph.down([sx, sy]);
       await ph.page.waitForTimeout(120);
       let d = await drag(), sh = await ship();
@@ -1442,8 +1676,12 @@ test('touch: missiles are aimed with a drag on the fire stick and launch on lett
       }
       window.fired.length = 0;
       me.weapon = weapon; me.ammo = ammo; me.cool = 0; me.angle = -Math.PI / 2; me.angVel = 0; me.vx = me.vy = 0;
+      Object.assign(me, { dead: 0, hp: me.maxHp, stun: 0, emp: 0 }); // whole, whatever the fight did before
       const others = g.ships.filter((o) => o !== me);
-      others.forEach((o, i) => { o.vx = o.vy = 0; o.dead = i < 2 ? 0 : 100; });
+      // the two rivals are targets only: held still and unable to fire (a dogfight's rivals have cannons),
+      // so nothing of theirs can hurt the player or set off the player's mine
+      others.forEach((o, i) => { o.vx = o.vy = 0; o.dead = i < 2 ? 0 : 100; o.stun = 1e9; o.spinRate = 0; });
+      for (let i = g.shots.length - 1; i >= 0; i--) if (g.shots[i].owner !== me) g.shots.splice(i, 1);
       Object.assign(others[0], { x: me.x + 230, y: me.y }); // right
       Object.assign(others[1], { x: me.x, y: me.y - 230 }); // ahead
       return { right: g.ships.indexOf(others[0]), ahead: g.ships.indexOf(others[1]) };
@@ -2134,14 +2372,14 @@ test('high score tables for every event, and the pilot history: a fight posts it
     await page.keyboard.press('Enter'); await page.waitForTimeout(80);
     // RIGHT goes through every table and comes round again: the other fights, the top pilots, the courses
     const order = [];
-    for (let k = 0; k < 7; k++) {
+    for (let k = 0; k < 8; k++) {
       await page.keyboard.press('ArrowRight');
       await page.waitForTimeout(100);
       order.push(await page.evaluate(() => RR.game.boardId));
     }
-    assert.deepStrictEqual(order, ['royale', 'ctf', 'pilots', 'lunar', 'eight', 'gauntlet', 'dogfight']);
-    // ...and LEFT goes back the other way: four tables back is the top pilots
-    for (let k = 0; k < 4; k++) { await page.keyboard.press('ArrowLeft'); await page.waitForTimeout(100); }
+    assert.deepStrictEqual(order, ['royale', 'ctf', 'pilots', 'lunar', 'eight', 'gauntlet', 'indy', 'dogfight']);
+    // ...and LEFT goes back the other way: five tables back is the top pilots
+    for (let k = 0; k < 5; k++) { await page.keyboard.press('ArrowLeft'); await page.waitForTimeout(100); }
     // the top pilots: us among them, with our game and win
     await page.waitForFunction((n) => RR.game.boardId === 'pilots' && RR.game.boardShown.rows.some((x) => x[1] === n), name, { timeout: 8000 });
     assert.deepStrictEqual(await page.evaluate((n) => RR.game.boardShown.rows.find((x) => x[1] === n).slice(1), name), [name, 1, 1, 1, 0, 0]);

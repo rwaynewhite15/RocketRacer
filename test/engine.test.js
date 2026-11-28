@@ -60,6 +60,222 @@ test('engine: a human who finishes is flown home by autopilot; a gate deferral w
   assert.ok(p.finished && p.ai, 'finished, with the autopilot taking over');
 });
 
+test('engine: the Indy-Galactic 500 is a walled oval - three giant donuts (the far two beyond their worlds), rock walls that keep everyone in and stop shots, three lanes', () => {
+  const { RR } = createEngine();
+  const idx = RR.TRACKS.findIndex((t) => t.id === 'indy'), lunar = RR.TRACKS.findIndex((t) => t.id === 'lunar');
+  const tr = RR.getTrack(idx), cps = tr.cps, L = tr.lane;
+  assert.deepStrictEqual([tr.name, tr.laps, cps.length], ['INDY-GALACTIC 500', 5, 3], 'just three donuts');
+  assert.ok(L && L.w === 280 && L.gap === 38, 'a lane 280 across, its seven lanes 38 apart');
+  assert.ok(3 * L.gap + 8 < L.w / 2, 'the outermost lanes clear of the walls');
+  // the lane's map is exact: a point s round the lap and d out comes back as just that
+  for (let k = 0; k < 60; k++) {
+    const s0 = (k / 60) * L.lap, d0 = ((k % 5) - 2) * 60, p = L.point(s0, d0), a = L.at(p.x, p.y);
+    assert.ok(Math.abs(a.d - d0) < 1e-6 && Math.min(Math.abs(a.s - s0), L.lap - Math.abs(a.s - s0)) < 1e-6, 'round trip at ' + k);
+  }
+  // the gates: the line on the racing line, and one on the far side of each end's world, as seen from the middle
+  assert.deepStrictEqual(Array.from(cps, (c) => Math.round(L.at(c.x, c.y).d)), [0, 0, 0]); // (the engine's arrays are its own context's)
+  const mid = { x: L.cx, y: L.cy };
+  for (const c of cps.slice(1)) {
+    const w = tr.planets.find((p) => p.r < 100 && Math.hypot(p.x - c.x, p.y - c.y) < 500);
+    assert.ok(w, 'a world beside the gate');
+    const toW = Math.hypot(w.x - mid.x, w.y - mid.y), toC = Math.hypot(c.x - mid.x, c.y - mid.y);
+    const line = Math.abs((w.x - mid.x) * (c.y - mid.y) - (w.y - mid.y) * (c.x - mid.x)) / toC; // the world's distance off the middle-to-gate line
+    assert.ok(toC > toW + w.r + 100 && line < 1, 'the gate is beyond its world');
+  }
+  // giant donuts as wide as the lane: any lane goes through them
+  assert.deepStrictEqual([tr.donut, tr.donutR, tr.cpR], [2.5, 110, 141]);
+  assert.ok(tr.cpR >= L.w / 2 - 8, 'a ship anywhere in the lane passes through');
+  // rocks along both walls, all outside the lane; no loose asteroids; the worlds are in the infield
+  assert.ok(tr.walls.length > 400);
+  for (const w of tr.walls) assert.ok(Math.abs(L.at(w.x, w.y).d) > L.w / 2, 'a wall rock inside the lane');
+  for (const side of [-1, 1]) assert.ok(tr.walls.some((w) => Math.sign(L.at(w.x, w.y).d) === side), 'rocks on both walls');
+  assert.strictEqual(tr.rocks.length, 0);
+  for (const p of tr.planets) assert.ok(L.at(p.x, p.y).d + p.r < -L.w / 2, 'a world in the infield');
+  // pickups sit on the three lanes; weapons are off until switched on
+  const onLanes = Array.from(tr.pickups, (p) => Math.round(L.at(p.x, p.y).d / L.gap) + 0);
+  assert.ok(tr.pickups.every((p) => Math.abs(L.at(p.x, p.y).d / L.gap - Math.round(L.at(p.x, p.y).d / L.gap)) < 1e-6), 'every pickup on a lane');
+  assert.deepStrictEqual([...new Set(onLanes)].sort((a, b) => a - b), [-3, -2, -1, 0, 1, 2, 3], 'spread over all seven');
+  assert.strictEqual(tr.def.weapons, false);
+  const usual = RR.getTrack(lunar);
+  assert.deepStrictEqual([usual.donut, usual.cpR, usual.lane, usual.walls.length], [1, 0, null, 0], 'other courses as they were');
+
+  const { G } = createEngine();
+  const seats = [0, 1, 2, 3, 4, 5].map((i) => seat(i, i === 0));
+  G.startOnline({ server: true, mode: 'race', track: idx, diff: 1, seats });
+  assert.ok(G.pickups.length && G.pickups.every((p) => p.kind !== 'W'), 'unless switched on, no weapon crates');
+  for (const sl of tr.grid) assert.ok(Math.hypot(sl.x - cps[0].x, sl.y - cps[0].y) > tr.cpR + 40 && Math.abs(L.at(sl.x, sl.y).d) < 40, 'a grid slot in the lane, clear of the line');
+  run(G, 4);
+  for (const x of G.ships.slice(1)) x.ai = null; // (hands off: only the test moves ships)
+  const s = G.ships[0];
+  s.netInput.thrust = 0;
+
+  // the walls keep a ship in: flown flat out at either wall it bounces off and stays in the lane, a hard knock dents it
+  for (const side of [1, -1]) {
+    const at = L.point(300, 0);
+    s.x = at.x; s.y = at.y; s.vx = at.nx * side * 520; s.vy = at.ny * side * 520; s.angle = Math.atan2(s.vy, s.vx); // (nose first)
+    s.angVel = 0; s.hp = s.maxHp; s.invuln = 0; s.shield = 0;
+    let worst = 0;
+    for (let k = 0; k < 120; k++) { G.step(STEP); worst = Math.max(worst, Math.abs(L.at(s.x, s.y).d)); }
+    assert.ok(worst <= L.w / 2 - 8 + 0.01, (side > 0 ? 'outer' : 'inner') + ' wall: kept in (' + worst.toFixed(1) + ')');
+    assert.ok(s.hp < s.maxHp && s.dead <= 0, 'a dent, not a wreck');
+  }
+  // ...and stops shots: a bolt fired across the infield dies at the wall
+  const at = L.point(300, 0), away = L.point(2600, 0);
+  s.x = away.x; s.y = away.y; s.vx = s.vy = 0; // (out of the bolt's way)
+  G.shots.push({ type: 'bolt', owner: G.ships[1], x: at.x, y: at.y - 30, vx: 0, vy: -640, angle: 0, life: 3, dmg: 10, color: '#fff' });
+  const bolt = G.shots[G.shots.length - 1];
+  run(G, 0.5);
+  assert.ok(!G.shots.includes(bolt), 'the bolt is gone');
+  assert.ok(G.events.some((e) => e[0] === 's' && e[1] === 'rock'), 'with a crack of rock');
+
+  // a wreck comes back on the lane where it was, facing the way round (not back at the last gate, a third of a lap behind)
+  s.cpCount = 1; s.nextCp = 1; s.lap = 1;
+  const wreck = L.point(1000, 120);
+  s.x = wreck.x; s.y = wreck.y; s.vx = s.vy = 0;
+  s.dead = 0.005; // (a wreck about to come back, out by the outer wall)
+  G.step(STEP);
+  const back = L.at(s.x, s.y);
+  assert.ok(Math.abs(back.s - 1000) < 5 && Math.abs(back.d) <= L.gap + 0.01, 'back on the lane at the same place');
+  assert.ok(Math.abs(RR.angDiff(s.angle, Math.atan2(back.ty, back.tx))) < 0.01, 'facing the way round');
+
+  // fast and clean: the same bots get round quicker than on Lunar Loop, nobody wrecked or stuck
+  const speed = (t) => {
+    const e = createEngine();
+    e.G.startOnline({ server: true, mode: 'race', track: t, diff: 1, seats: [0, 1, 2, 3, 4, 5].map((i) => seat(i)) });
+    let k = 0, wrecks = 0;
+    const was = e.G.ships.map(() => false);
+    while (!e.G.ships.every((x) => x.finished) && k++ < 120 * 400) {
+      e.G.step(STEP);
+      e.G.ships.forEach((x, i) => { if (x.dead > 0 && !was[i]) wrecks++; was[i] = x.dead > 0; });
+    }
+    assert.ok(e.G.ships.every((x) => x.finished), e.G.track.name + ': every bot finishes');
+    const trk = e.G.track, lap = trk.lane ? trk.lane.lap : trk.cps.reduce((m, c) => m + c.segLen, 0);
+    const mean = e.G.ships.reduce((m, x) => m + x.finishTime, 0) / 6;
+    return { v: (lap * e.G.laps) / mean, wrecks, stuck: e.G.ships.reduce((m, x) => m + x.ai.stuckN, 0) };
+  };
+  const fast = speed(idx), easy = speed(lunar);
+  assert.ok(fast.v > easy.v * 1.15, 'average speed: ' + Math.round(fast.v) + ' here, ' + Math.round(easy.v) + ' on Lunar Loop');
+  assert.deepStrictEqual([fast.wrecks, fast.stuck], [0, 0], 'nobody wrecked or stuck on the oval');
+});
+
+test('engine: in a Grand Prix the autopilot flies the player round any course - left and right change lane, one per push - while they fire and brake; a fight is flown by hand', () => {
+  const human = { name: 'P', team: 0, design: 0, hull: 'sparrow', human: true, stats: [3, 3, 3, 3, 3], levels: {} };
+  const race = (id, lanes) => {
+    const { G, RR } = createEngine();
+    G.startOnline({ server: true, mode: 'race', track: RR.TRACKS.findIndex((t) => t.id === id), diff: 1, seats: [human] });
+    const s = G.ships[0], L = G.track.lane, seen = [];
+    let k = 0, push = 0, touched = 0;
+    while (!s.finished && k++ < 120 * 300) {
+      // a push now and then (held for a moment, as a key is), cycling the lanes asked for
+      const want = lanes[Math.floor(k / (120 * 8)) % lanes.length];
+      push = s.pilot && s.pilot.lane !== want && (k % 60) < 20 ? Math.sign(want - s.pilot.lane) : 0;
+      const inp = G.autopilotInput(s, { turn: push, thrust: 0, brake: 0, fire: true, aim: 1.25, stick: false }, STEP);
+      if (G.phase === 'race' && !s.finished) {
+        assert.ok(inp.fire && inp.aim === 1.25, 'firing and aiming stay the player\'s');
+        if (s.pilot) seen.push(s.pilot.lane);
+      }
+      s.netInput = inp;
+      G.step(STEP);
+      if (L && Math.abs(L.at(s.x, s.y).d) > L.w / 2 - 9) touched++;
+    }
+    return { s, G, seen, touched, L };
+  };
+  // the walled oval, in every lane: round five laps, never touching a wall, and it keeps to the lane it is in
+  const indy = race('indy', [0, -3, 3, 1]);
+  assert.ok(indy.s.finished, 'finished');
+  assert.deepStrictEqual([...new Set(indy.seen)].sort((a, b) => a - b), [-3, -2, -1, 0, 1, 2, 3], 'every one of the seven lanes flown');
+  assert.strictEqual(indy.touched, 0, 'never touched a wall');
+  // a course of gates: lanes too, and every gate still taken (it eases back to each gate's middle)
+  const lunar = race('lunar', [3, -3]);
+  assert.ok(lunar.s.finished, 'round Lunar Loop as well');
+
+  // one lane per push, however long it is held; brake still brakes
+  const { G, RR } = createEngine();
+  G.startOnline({ server: true, mode: 'race', track: RR.TRACKS.findIndex((t) => t.id === 'indy'), diff: 1, seats: [human] });
+  run(G, 4.2);
+  const s = G.ships[0];
+  for (let k = 0; k < 30; k++) G.autopilotInput(s, { turn: 1, thrust: 0, brake: 0 }, STEP);
+  assert.strictEqual(s.pilot.lane, 1, 'held right: one lane over');
+  for (let k = 0; k < 5; k++) G.autopilotInput(s, { turn: 1, thrust: 0, brake: 0 }, STEP);
+  assert.strictEqual(s.pilot.lane, 1);
+  for (let k = 0; k < 6; k++) { G.autopilotInput(s, { turn: 0, thrust: 0, brake: 0 }, STEP); G.autopilotInput(s, { turn: -1, thrust: 0, brake: 0 }, STEP); }
+  assert.strictEqual(s.pilot.lane, -3, 'six pushes left: as far as the innermost lane, no further');
+  // held on, it sweeps on across the lanes: one at once, then another every so often
+  G.autopilotInput(s, { turn: 0, thrust: 0, brake: 0 }, STEP);
+  for (let k = 0; k < 120; k++) G.autopilotInput(s, { turn: 1, thrust: 0, brake: 0 }, STEP);
+  assert.strictEqual(s.pilot.lane, 3, 'a second held right: right across to the outermost');
+  // the lane slider: the lane under the thumb, at once
+  G.autopilotInput(s, { turn: 0, thrust: 0, brake: 0 }, STEP);
+  const at = (f) => { G.autopilotInput(s, { turn: 0, thrust: 0, brake: 0, slideAt: f }, STEP); return s.pilot.lane; };
+  assert.deepStrictEqual([at(-1), at(-0.4), at(0.15), at(0.7), at(1)], [-3, -1, 0, 2, 3]);
+  const braking = G.autopilotInput(s, { turn: 0, thrust: 1, brake: 1 }, STEP);
+  assert.deepStrictEqual([braking.thrust, braking.brake], [0, 1]);
+  // switched off (the hangar's AUTOPILOT): a Grand Prix is flown by hand, the controls untouched
+  G.autopilot = false;
+  const mine = { turn: -0.6, thrust: 1, brake: 0, fire: false };
+  assert.strictEqual(G.autopilotInput(s, mine, STEP), mine);
+  G.autopilot = true;
+  // a fight has no course to follow: the controls are the player's own, turning and all
+  const own = { turn: 0.3, thrust: 0.7, brake: 0, fire: false };
+  const f = createEngine();
+  f.G.startOnline({ server: true, mode: 'dogfight', track: 0, diff: 1, seats: [human] });
+  run(f.G, 4.2);
+  assert.strictEqual(f.G.autopilotInput(f.G.ships[0], own, STEP), own);
+});
+
+test('engine: on the walled oval the autopilot keeps to its lane round the turns as well as down the straights, so it picks up what lies in it (the outermost lane\'s power-ups are on the turns)', () => {
+  const human = { name: 'P', team: 0, design: 0, hull: 'sparrow', human: true, stats: [3, 3, 3, 3, 3], levels: {} };
+  for (let lane = -3; lane <= 3; lane++) {
+    const { G, RR } = createEngine();
+    G.startOnline({ server: true, mode: 'race', track: RR.TRACKS.findIndex((t) => t.id === 'indy'), diff: 1, seats: [human] });
+    const s = G.ships[0], L = G.track.lane;
+    for (const o of G.ships) if (o !== s) o.dead = 1e9; // (no rival to take a pickup first, or to be passed)
+    const mine = G.pickups.filter((p) => Math.abs(L.at(p.x, p.y).d - lane * L.gap) < 5), got = new Set();
+    let k = 0, off = 0, n = 0;
+    while (!s.finished && k++ < 120 * 300) {
+      const push = s.pilot && s.pilot.lane !== lane && (k % 60) < 20 ? Math.sign(lane - s.pilot.lane) : 0;
+      s.netInput = G.autopilotInput(s, { turn: push, thrust: 0, brake: 0, fire: false, aim: null, stick: false }, STEP);
+      const on = mine.map((p) => p.on);
+      G.step(STEP);
+      mine.forEach((p, i) => { if (on[i] && !p.on) got.add(i); });
+      const a = L.at(s.x, s.y);
+      if (s.lap >= 2 && Math.abs(a.ty) > 0.2) { off += Math.abs(a.d - lane * L.gap); n++; } // round the turns, settled in the lane
+    }
+    assert.ok(s.finished, 'lane ' + lane + ': finished');
+    assert.ok(off / n < 16, 'lane ' + lane + ': round the turns, on average well within half a lane of it: ' + (off / n).toFixed(1) + ' px');
+    assert.strictEqual(got.size, mine.length, 'lane ' + lane + ': every pickup in the lane collected');
+  }
+});
+
+test('engine: every course\'s weapons switch on and off - off, its weapon crates stay away and nobody is armed; unsaid, as the course was made', () => {
+  const { RR } = createEngine();
+  for (let t = 0; t < RR.TRACKS.length; t++) {
+    const id = RR.TRACKS[t].id, built = RR.getTrack(t).pickups.filter((p) => p.kind === 'W').length;
+    assert.ok(built > 0, id + ': has weapon crates to put out');
+    const crates = (weapons) => {
+      const { G } = createEngine();
+      G.startOnline({ server: true, mode: 'race', track: t, diff: 2, weapons, seats: [0, 1, 2, 3, 4, 5].map((i) => seat(i)) });
+      return { n: G.pickups.filter((p) => p.kind === 'W').length, G };
+    };
+    assert.strictEqual(crates(true).n, built, id + ': on, every crate');
+    const off = crates(false);
+    assert.strictEqual(off.n, 0, id + ': off, none');
+    assert.ok(off.G.pickups.length > 0, id + ': the power-ups stay');
+    assert.strictEqual(crates(undefined).n, id === 'indy' ? 0 : built, id + ': unsaid, as made (the Indy-Galactic 500 without)');
+    // off: a whole race of Ace bots, and nobody ever holds a weapon or fires
+    if (id === 'lunar' || id === 'indy') {
+      const G = off.G;
+      let k = 0, armed = false;
+      while (!G.ships.every((x) => x.finished) && k++ < 120 * 400) { G.step(STEP); if (G.ships.some((x) => x.weapon) || G.shots.length || G.mines.length) armed = true; }
+      assert.ok(G.ships.every((x) => x.finished) && !armed, id + ': raced without a shot');
+    }
+  }
+  // fights always have their weapons, whatever is asked
+  const { G } = createEngine();
+  G.startOnline({ server: true, mode: 'dogfight', track: 0, diff: 1, weapons: false, seats: [0, 1, 2, 3, 4, 5].map((i) => seat(i)) });
+  assert.ok(G.weapons && G.pickups.some((p) => p.kind === 'W'));
+});
+
 test('engine: online fights end on their own; rooms do not share a world', () => {
   const a = createEngine(), b = createEngine();
   a.G.startOnline({ server: true, mode: 'dogfight', track: 0, diff: 2, seats: [seat(0, true), seat(1), seat(2), seat(3), seat(4), seat(5)] });

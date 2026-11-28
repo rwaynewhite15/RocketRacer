@@ -41,6 +41,7 @@ const TRACKS = {
   lunar: { laps: 3, minLap: 13, minRace: 42 },
   eight: { laps: 3, minLap: 16, minRace: 50 },
   gauntlet: { laps: 3, minLap: 25, minRace: 78 },
+  indy: { laps: 5, minLap: 6.5, minRace: 34 }, // (its inside lane, hugged in a maxed Phoenix: about 8.9 s a lap)
 };
 const MAX_RACE = 3600;
 
@@ -190,6 +191,7 @@ function validateScore(body) {
   if (body.lap < t.minLap || body.lap > body.time) return 'Lap time out of range';
   if (body.lap * t.laps > body.time + 0.05) return 'Lap and race times disagree';
   if (![0, 1, 2].includes(body.diff)) return 'Bad difficulty';
+  if (body.auto != null && typeof body.auto !== 'boolean') return 'Bad auto'; // flown on the autopilot (optional: older pages)
   // finishing place in that race; optional so a page loaded before this existed can still post
   if (body.place != null && !(Number.isInteger(body.place) && body.place >= 1 && body.place <= RACERS)) return 'Bad place';
   // the rocket and powerups behind the time; optional, as pages from before it existed do not send one
@@ -281,12 +283,17 @@ function clientIp(req) {
   return xff.length ? xff[xff.length - 1] : req.socket.remoteAddress || 'unknown';
 }
 
-/** A leaderboard row from a checked submission. `online`: timed (or refereed) by the multiplayer server itself. */
+/**
+ * A leaderboard row from a checked submission. `online`: timed (or refereed)
+ * by the multiplayer server itself, which alone can say the rocket was lent
+ * (by an invite link: see lib/mp.js); a row is marked `lent` only then.
+ */
 function makeEntry(body, online) {
+  const lent = !!(online && body.lent === true);
   if (isFight(body.track)) {
     return {
       name: cleanName(body.name), score: R.score(body.track, body.result, body.diff), diff: body.diff,
-      map: body.map || null, result: R.clean(body.track, body.result), setup: cleanSetup(body.setup), online: !!online, at: Date.now(),
+      map: body.map || null, result: R.clean(body.track, body.result), setup: cleanSetup(body.setup), online: !!online, lent, at: Date.now(),
     };
   }
   return {
@@ -298,6 +305,8 @@ function makeEntry(body, online) {
     place: body.place == null ? null : body.place,
     setup: cleanSetup(body.setup),
     online: !!online,
+    lent,
+    auto: body.auto === true, // the autopilot flew it (as the page, or online the server, says)
     at: Date.now(),
   };
 }

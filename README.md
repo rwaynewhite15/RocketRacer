@@ -10,10 +10,27 @@ and a second runs online multiplayer over WebSockets.
 
 ## The game
 
-- **Three courses**: Lunar Loop (easy oval), Donut Drift (figure-eight through an asteroid
-  belt) and Gravity Gauntlet (planet slalom, orbiting rocks, long asteroid wall).
+- **Four courses**: Lunar Loop (easy oval), Donut Drift (figure-eight through an asteroid
+  belt), Gravity Gauntlet (planet slalom, orbiting rocks, long asteroid wall) and the
+  **Indy-Galactic 500**, the easiest and fastest: five laps of a big oval flown flat out between
+  rock walls.
+  - **The walls** run along the inside and outside of a lane 280 pixels wide and keep everyone in:
+    a ship that reaches one bounces off (a scrape is free, a hard knock dents the hull), and shots
+    stop there. The walls are the lane's edges, exactly, so there are no gaps to slip through; the
+    rocks along them are fixed scenery (online they are never sent, so they cost nothing).
+  - **Just three donuts**: the start/finish line, and one on the far side of each end's world (the
+    moon and the ice world in the infield). They are giants, two and a half times the usual size,
+    as wide as the lane, and count anywhere on them, so any lane goes through.
+  - **Seven lanes**, 38 pixels apart, which the rivals and the autopilot keep to, round the ends as
+    well as down the straights (so a pickup in a lane is picked up by keeping to it). Rivals move over
+    for a pickup they want, or two lanes over round a slower ship.
+  - The pickups are spread over the lanes, so the lane matters: nitro in every other lane on each half
+    of both straights, power-ups in the two outermost lanes going into each end, and (weapons on)
+    crates in three of the lanes coming out of it. A wreck comes back on
+    the lane where it happened, facing the way round. The edge arrow leads along the lane.
 - **Donut checkpoints**: fly through every donut in order. The next one glows and an arrow
-  at the screen edge points to it. The checkered donut is start/finish. Three laps.
+  at the screen edge points to it. The checkered donut is start/finish. Three laps (five on the
+  Indy-Galactic 500).
 - **Planets** are solid and pull on your rocket. **Asteroids** drift, bounce and can be shot.
 - **Power-ups** (green capsules, used instantly): Nitro, Shield, Repair.
 - **Gate deferral** (rare violet capsule, kept until you use it): marks the gate you are
@@ -22,6 +39,30 @@ and a second runs online multiplayer over WebSockets.
   defer. The start/finish line can't be deferred: every lap is still flown over the line (with
   the line next, the button dims, and pressing it says FLY THE LINE). Rivals can't use it.
 - **Weapons** (red crates, one slot): Blaster, homing Missile, Mine, EMP shockwave.
+- **A Grand Prix is flown by the autopilot** (unless you switch it off in the hangar: the ship page's
+  AUTOPILOT, on to start with and remembered; off, a Grand Prix is flown by hand, GAS and all), so the
+  fight has your full attention. It flies the ship round the course, flat out, and keeps to one of
+  seven lanes, which you choose. On a touch screen the **lane slider** is the only control (no stick,
+  no drag-to-steer): a tick for each lane, the knob on the lane you are in; drag it and the ship moves
+  to the lane under your thumb, and stays there when you let go. On keys or a pad, LEFT and RIGHT move
+  it a lane over per push, and on across the lanes while held. BRAKE (DOWN) still brakes; firing,
+  aiming (A / D) and the gate deferral stay yours. There is no GAS in a race (the autopilot runs the
+  engine). On keys or a pad a panel above the hull bar shows AUTO and which of the seven lanes it is
+  in; on a touch screen the lane slider shows it, so there is no panel.
+  It flies every course: on the walled oval it follows the lane; elsewhere it flies gate to gate the
+  way the rivals do and eases back to each gate's middle as it comes, so it never misses one.
+  Times go to the world tables either way, those the autopilot flew marked: a small steering wheel after the rocket in the SETUP column (the key under the table
+  says AUTO), and AUTOPILOT beside the time on the pilot's card. Times set before the autopilot
+  have no wheel. Online the player's own screen flies it, ahead of the server, like a player, and
+  its inputs say so, so the server's record says so too. The fights (Dogfight, Battle Royale, Capture the
+  Flag) have no course to follow and are flown by hand, as below.
+- **Weapons on or off, for each course**: in a Grand Prix, WEAPONS sits beside RIVALS on the menu
+  (UP / DOWN to it, LEFT / RIGHT, or tap ON / OFF). Off, the course's weapon crates stay away, so
+  nobody (you or a rival) has anything to fire; the power-ups stay. Each course keeps its own
+  setting, remembered; until you switch it, a course is as it was made: weapons on, except the
+  Indy-Galactic 500, made without them. Online, a race room keeps the setting of whoever opened it,
+  shown on the ONLINE screen and in the lobby (INDY-GALACTIC 500 - WEAPONS ON). Times go on the
+  same table either way. The fights always have their weapons.
 - **Rivals** in three skill levels: Rookie, Pilot, Ace. They pick up and use items too.
 - **Four events**, chosen on the menu:
   - **Grand Prix**: the race described above.
@@ -138,17 +179,18 @@ and a second runs online multiplayer over WebSockets.
 
 | | Keyboard | Phone / tablet |
 |---|---|---|
-| Fly | Arrow keys (turn, thrust, brake/reverse); W and S also thrust and brake | The FLY stick, bottom left (the fire stick's mirror image): the rocket heads the way you push it, and the farther you push, the more engine power (full at the rim). A quick tap on the stick (no push) swaps it for a slider: drag its knob left or right and the rocket turns that way, gently near the middle and harder towards the ends (a full turn only at the very end), and it springs back to the middle when you let go (use GAS to go); the STICK tab above it swaps back, and the choice is remembered. Or touch anywhere else and drag: the rocket heads the way you drag, and the farther you drag from where you started, the more power. A power meter shows the power (above the stick, or by your thumb) and fills to MAX; ease back to throttle down, lift to coast |
+| Grand Prix (autopilot on) | LEFT / RIGHT change lane, one per push, sweeping on while held (the autopilot flies); DOWN or S brakes | The LANE slider, bottom left: the ship flies in the lane under your thumb, and stays there when you let go; BRAKE brakes |
+| Fly (fights, and a Grand Prix with the autopilot off) | Arrow keys (turn, thrust, brake/reverse); W and S also thrust and brake | The FLY stick, bottom left (the fire stick's mirror image): the rocket heads the way you push it, and the farther you push, the more engine power (full at the rim). A quick tap on the stick (no push) swaps it for a slider: drag its knob left or right and the rocket turns that way, gently near the middle and harder towards the ends (a full turn only at the very end), and it springs back to the middle when you let go (use GAS to go); the STICK tab above it swaps back, and the choice is remembered. Or touch anywhere else and drag: the rocket heads the way you drag, and the farther you drag from where you started, the more power. A power meter shows the power (above the stick, or by your thumb) and fills to MAX; ease back to throttle down, lift to coast |
 | Fire weapon | Space (or X / J): fires the way the guns point; hold it for the blaster's automatic fire. Hold A or D to swing the guns (blaster, cannon and missiles) left or right, starting from straight ahead, with a dashed line showing the aim; while you hold it the guns keep pointing the same way in space however the rocket turns; let go and they point straight ahead again and the line goes. In the menus A and D still mean left and right | Fire stick. Blaster: automatic, firing all the time you hold the stick, straight ahead until you drag it, then the way you drag. Missiles: hold the stick, drag the way to fire (a faint dashed line shows the aim and corner marks show the rival it will lock onto), and let go to launch; a quick tap launches straight ahead. Mines drop behind and EMP spreads all round as soon as you touch the stick |
 | Brake | Down / S | BRAKE button, to the left of GAS |
-| Gas | Up / W | GAS button, just above the fire stick: full engine power, the way the rocket points (or is being steered), so it speeds up steadily to its top speed. Hold it for gas until you let go, or tap it to keep it on (lit GAS ON) until you tap it again; a hold also turns a tapped-on GAS off. Every race starts with it off |
+| Gas | Up / W | GAS button, just above the fire stick (not in a Grand Prix on the autopilot, which runs the engine): full engine power, the way the rocket points (or is being steered), so it speeds up steadily to its top speed. Hold it for gas until you let go, or tap it to keep it on (lit GAS ON) until you tap it again; a hold also turns a tapped-on GAS off. Every race starts with it off |
 | Gate deferral | E or Shift | DEFER button (appears while you hold one) |
 | Zoom | Z cycles normal / wide / close; + and - or the mouse wheel step through every level | ZOOM button |
 | Pause | P or Esc | II button |
 | Move the controls | | Pause > MOVE CONTROLS: drag the FLY and fire sticks and the buttons where you like (kept separately for sideways and upright; RESET restores them). GAS, BRAKE and DEFER follow the fire stick wherever it goes, unless you move them yourself |
 | Menu | Arrows, Enter | Tap |
-| Hangar | H on the menu; up/down move through the ship, its stats, BUY and the powerups (the page turns to POWERUPS past the stats), left/right pick a ship or spend and take back points, Enter closes | HANGAR button; SHIP and POWERUPS pages; arrows, BUY and - / + buttons |
-| Online | O on the menu; Enter for Quick Match, then READY; Esc leaves. In a race P opens a menu (the race goes on) | ONLINE button, then QUICK MATCH, CREATE ROOM or JOIN ROOM, and READY; the II button opens the menu |
+| Hangar | H on the menu; up/down move through the ship, its stats, AUTOPILOT, BUY and the powerups (the page turns to POWERUPS past AUTOPILOT), left/right pick a ship, spend and take back points, or switch the autopilot; Enter closes | HANGAR button; SHIP and POWERUPS pages; arrows, the AUTOPILOT switch, BUY and - / + buttons |
+| Online | O on the menu; LEFT / RIGHT switch between bots and humans only; Enter for Quick Match, then READY; L in a private room for its invite link; Esc leaves. In a race P opens a menu (the race goes on) | ONLINE button, then tap the bots line for humans only, QUICK MATCH, CREATE ROOM or JOIN ROOM, and READY; INVITE LINK in a private room; the II button opens the menu |
 | Other | M mute, C CRT filter, F fullscreen, N pilot name, T high score tables (left / right for the next table; up / down and Enter open a pilot's setup), Y pilot history | FULLSCREEN, PILOT, TOP 10 (< and > for the next table; tap a pilot for their setup) and HISTORY buttons |
 
 A gamepad also works (stick or d-pad to turn, A to thrust, B to brake, X to fire, Y or LB for
@@ -182,12 +224,39 @@ ONLINE on the menu (when the game's server says online play is available):
 - **Quick Match** joins anyone's room for the mode on the menu (Grand Prix, Dogfight, Battle
   Royale or Capture the Flag), or opens one. **Create room** gives a four-letter code for friends; **Join room** takes
   one. Up to six pilots; bots take the empty seats. The race starts when everyone is READY.
-- Each pilot flies their own rocket from the hangar: hull, stat levels and powerup upgrades.
+- **Humans only**: the line above the buttons says who takes the empty seats. Switch it (LEFT /
+  RIGHT, or tap it) from bots at the menu's rival level to HUMANS ONLY - NO BOTS, and the rooms you
+  open or quick-match into race people only. Quick Match keeps the two kinds of room apart, a room's
+  lobby shows OPEN SEAT for each empty seat, and a race needs at least two pilots (alone, the lobby
+  says WAITING FOR ANOTHER PILOT). A pilot who drops out is not replaced by a bot: their ship drifts
+  with its engines off until they come back. With no rivals to beat, a humans-only room pays credits
+  and scores at the middle (Pilot) rate. The choice is remembered.
+- **Invite links**: a private room's lobby has an INVITE LINK button (L). It shows the room's link
+  (`…/?room=ABCD`), with COPY and, where the device can, SHARE. Whoever opens it gets the pilot-name
+  box first (JOIN ROOM ABCD), and JOIN takes them straight into the room; NOT NOW leaves them on the
+  title screen. The box also has an AUTOPILOT tick box, ticked as their hangar has it (on for a new
+  pilot): they choose there whether the autopilot flies their races (they pick the lane and fight) or
+  they steer themselves. JOIN keeps the choice, as the hangar's AUTOPILOT switch, where it can be
+  changed again. The link is taken out of the address bar once read, so a reload does not join twice.
+- **Lending the best rocket**: the room's host (whoever opened it; the next pilot in if they leave)
+  can tick LEND THEM A MAXED-OUT PHOENIX in that box. The link then carries the room's secret lend
+  key (`&loan=…`), and whoever joins with it flies the best rocket there is, a Phoenix with every stat
+  at its ceiling and every powerup upgraded to level 3, for as long as they are in the room. Their own
+  hangar is never touched. The server checks the key (it is never shown to anyone but the host), so
+  a link cannot be edited into a lending one.
+- **Lent shows everywhere**: the lobby says LENT by a lent rocket (and LENT TO YOU: A MAXED-OUT
+  PHOENIX to its pilot), the results say ZED (LENT), and what a pilot does in a lent rocket still
+  goes on the world top 10 but marked: a gold `*` before the name (the key under the table says
+  `* LENT ROCKET`), and on their card LENT by the rocket and LENT, MAXED OUT over the stats. Only
+  the multiplayer server can mark a row lent; a page posting its own score cannot.
+- Each pilot flies their own rocket from the hangar (unless an invite lent them one): hull, stat
+  levels and powerup upgrades.
 - Results pay credits and stat points as offline. Grand Prix times the player flew themselves go
   to the world top 10, marked online (the server timed them); so do fights' scores, for pilots
   no bot stood in for. The server also adds every game to the history of each pilot still there
   at the end.
-- A dropped connection reconnects and gets the same ship back; a bot flies it meanwhile.
+- A dropped connection reconnects and gets the same ship back; a bot flies it meanwhile (in a
+  humans-only room, nobody does).
 - Every human pilot's name shows over their rocket on the grid and for the first 2 seconds of
   the race, and again for 2 seconds whenever their rocket comes into view (bots are never
   named). Offline, your own name shows at the start.
@@ -362,12 +431,15 @@ The next pipeline run (or `./deploy.sh`) moves traffic back to the newest revisi
 | `GET /api/health` | `{ ok, store, env, version }`: which environment and commit answered |
 | `GET /api/config` | `{ mp }`: where online play is (`MP_URL`, or `/ws` with `MP=embedded`), or `null` |
 | online-play service: `GET /api/health`, WebSocket `/ws` | `mp-server.js` (see Online multiplayer). Online times are stored with `online: true` |
-| `GET /api/scores?track=lunar` | a high score table's top 10: a course's race times (`lunar`, `eight`, `gauntlet`), or a fight mode's scores (`dogfight`, `royale`, `ctf`). With an `X-Pilot-Id` header it also returns `me`: that player's own row and world rank |
-| `POST /api/scores` | submit a finished race: `{ track, pid, name, time, lap, diff, place, setup }`, or a fight: `{ track: mode, pid, name, diff, map, result, setup }` (the server works out the points) |
+| `GET /api/scores?track=lunar` | a high score table's top 10: a course's race times (`lunar`, `eight`, `gauntlet`, `indy`), or a fight mode's scores (`dogfight`, `royale`, `ctf`). With an `X-Pilot-Id` header it also returns `me`: that player's own row and world rank |
+| `POST /api/scores` | submit a finished race: `{ track, pid, name, time, lap, diff, place, setup, auto }`, or a fight: `{ track: mode, pid, name, diff, map, result, setup }` (the server works out the points) |
 | `GET /api/history?mode=all` | the 10 pilots with the most wins in all events (or one: `race`, `dogfight`, `royale`, `ctf`); with `X-Pilot-Id`, `me`: that player's whole history and rank |
 | `POST /api/history` | one finished game for the player's history: `{ pid, name, mode, place, win }` (no closer than 5 seconds after their last) |
 
-Leaderboard rows live in Firestore at `rocketracer/{track}/scores/{pid}`. Each player has an
+Leaderboard rows live in Firestore at `rocketracer/{track}/scores/{pid}`. A row made in a rocket an
+invite link lent has `lent: true` (set only by the multiplayer server); a race time the autopilot flew
+has `auto: true` (posted by the page, or online by the multiplayer server from the player's inputs;
+rows from before it existed read false). Each player has an
 anonymous id generated in their browser and keeps one row per course, replaced only by a
 faster time. A row records the time, best lap, rival level, `place` (where the pilot finished
 in that race, 1 to 6) and `setup`: `{ ship, stats, items, levels }`, the rocket flown, its

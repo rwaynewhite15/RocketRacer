@@ -83,6 +83,8 @@ test('online: two players find each other through a room code, race, and each se
   const s = await serve();
   const A = await player(s.url, 'ALICE'), B = await player(s.url, 'BOB');
   try {
+    // both fly by hand (the hangar's autopilot is on by default)
+    for (const P of [A, B]) await P.page.evaluate(() => { RR.game.autopilot = false; });
     const { code, lobby } = await intoRace(A, B);
     assert.match(code, /^[A-Z]{4}$/);
     assert.deepStrictEqual(lobby, [['ALICE', '...'], ['BOB', '...']], 'the room lists both pilots, not ready yet');
@@ -116,6 +118,7 @@ test('online: on a slow network (150 ms each way) the player\'s own ship still a
   const s = await serve({ lag: 150 });
   const A = await player(s.url, 'ALICE'), B = await player(s.url, 'BOB');
   try {
+    for (const P of [A, B]) await P.page.evaluate(() => { RR.game.autopilot = false; }); // both fly by hand
     await intoRace(A, B);
     await A.page.waitForFunction(() => RR.game.phase === 'race', null, { timeout: 8000 });
     await B.page.keyboard.down('ArrowUp');
@@ -250,6 +253,8 @@ test('online: a hit flashes a ship white only for a moment; human pilots are nam
   const s = await serve();
   const A = await player(s.url, 'ALICE'), B = await player(s.url, 'BOB');
   try {
+    // (flown by hand, from the hangar: left alone, the pilots sit still while the test moves them about)
+    for (const P of [A, B]) await P.page.evaluate(() => { RR.game.autopilot = false; });
     await intoRace(A, B);
     const G = [...s.hub.rooms][0].engine.G, alice = G.ships[0], bob = G.ships[1], bot = G.ships[2];
     const tags = () => A.page.evaluate(() => (RR.game.tagsShown || []).slice().sort());
@@ -292,13 +297,18 @@ test('online: a hit flashes a ship white only for a moment; human pilots are nam
     assert.ok(flash.most > 0, 'the flash shows');
     assert.ok(flash.after <= 0, 'and ends (it used to stay white for good): ' + flash.after);
 
-    // a gate deferral: Alice presses E, the server takes it, and her screen and Bob's show it
+    // a gate deferral: Alice presses E, the server takes it, and her screen and Bob's show it (parked well away from
+    // the gates, braking, while it happens)
+    const far = G.track.cps[6];
+    alice.x = far.x; alice.y = far.y; alice.vx = alice.vy = 0;
+    await A.page.keyboard.down('ArrowDown');
     alice.lap = 1; alice.nextCp = 1; alice.cpCount = 1; alice.defer = 1;
     await A.page.waitForFunction(() => RR.game.player.defer === 1 && RR.game.player.nextCp === 1);
     await A.page.keyboard.press('KeyE');
     await A.page.waitForFunction(() => RR.game.player.nextCp === 2 && RR.game.player.defer === 0 && RR.game.msg && RR.game.msg.text === 'GATE DEFERRED!', null, { timeout: 3000 });
     assert.deepStrictEqual([alice.nextCp, alice.cpCount, alice.defer, alice.used.defer], [2, 2, 0, 1], 'on the server');
     await B.page.waitForFunction(() => RR.game.texts.some((t) => t.text === 'DEFERRED'), null, { timeout: 3000 });
+    await A.page.keyboard.up('ArrowDown');
     assert.deepStrictEqual([A.errors, B.errors], [[], []]);
   } finally { await A.ctx.close(); await B.ctx.close(); s.close(); }
 });
@@ -343,4 +353,145 @@ test('online: capture the flag - two players on opposite teams; a flag taken on 
     await B.page.waitForFunction(() => RR.game.reflagShown === null, null, { timeout: 3000 }); // (used up: nobody holds it)
     assert.deepStrictEqual([A.errors, B.errors], [[], []]);
   } finally { await A.ctx.close(); await B.ctx.close(); s.close(); }
+});
+
+test('online: humans only - the switch on the ONLINE screen (RIGHT, or a tap) is remembered, and two players race the Indy-Galactic 500 with no bots (and, switched on, its weapons)', { skip }, async () => {
+  const s = await serve();
+  const A = await player(s.url, 'ALICE'), B = await player(s.url, 'BOB');
+  try {
+    // Alice picks the course on the menu with its weapons on, opens ONLINE and switches the empty seats to humans only with RIGHT
+    await A.page.evaluate(() => { const g = RR.game; g.modeIdx = 0; g.trackIdx = RR.TRACKS.findIndex((t) => t.id === 'indy'); g.toggleWeapons(); });
+    await A.page.keyboard.press('KeyO');
+    await A.page.waitForFunction(() => RR.game.state === 'online' && RR.mp.status === 'online');
+    await A.tap('< PILOT BOTS IN EMPTY SEATS >'); // (a tap switches it...)
+    await A.tap('< HUMANS ONLY - NO BOTS >'); // (...and back)
+    await A.page.keyboard.press('ArrowRight');
+    await A.page.waitForTimeout(80);
+    assert.strictEqual(await A.page.evaluate(() => RR.game.humansOnly), true);
+    assert.strictEqual(await A.page.evaluate(() => JSON.parse(localStorage.getItem('rocketracer.v1')).humansOnly), true, 'remembered');
+    await A.page.keyboard.press('Enter'); // QUICK MATCH
+    await A.page.waitForFunction(() => RR.mp.room);
+    assert.deepStrictEqual(await A.page.evaluate(() => [RR.mp.room.bots, RR.mp.room.priv, RR.mp.room.weapons]), [false, false, true]);
+    await A.page.keyboard.press('Enter'); // READY: alone, nothing starts
+    await A.page.waitForTimeout(400);
+    assert.deepStrictEqual(await A.page.evaluate(() => [RR.game.state, RR.mp.room.state, RR.mp.isReady()]), ['online', 'lobby', true]);
+
+    // Bob, by touch: ONLINE, the switch, QUICK MATCH, READY
+    await B.tap('ONLINE (O)');
+    await B.page.waitForFunction(() => RR.mp.status === 'online');
+    await B.tap('< PILOT BOTS IN EMPTY SEATS >');
+    await B.tap('QUICK MATCH (ENTER)');
+    await B.page.waitForFunction(() => RR.mp.room);
+    assert.deepStrictEqual(await B.page.evaluate(() => [RR.mp.room.bots, RR.mp.room.humans.map((h) => h.name)]), [false, ['ALICE', 'BOB']], 'into Alice\'s room');
+    await B.tap('READY (ENTER)');
+    for (const P of [A, B]) await P.page.waitForFunction(() => RR.game.state === 'play' && RR.game.online, null, { timeout: 5000 });
+    const look = (P) => P.page.evaluate(() => ({ course: RR.game.track.def.id, ships: RR.game.ships.map((x) => [x.name, x.human]), pickups: RR.game.pickups.map((p) => p.kind).join('') }));
+    const srv = [...s.hub.rooms][0].engine.G;
+    // (Bob's own menu has Indy's weapons off: the room's choice is what counts, the same on every screen as on the server)
+    const want = { course: 'indy', ships: [['ALICE', true], ['BOB', true]], pickups: srv.pickups.map((p) => p.kind).join('') };
+    assert.ok(want.pickups.includes('W'), 'weapon crates out on the server');
+    assert.deepStrictEqual(await look(A), want, 'just the two of them, on the oval');
+    assert.deepStrictEqual(await look(B), want);
+
+    // Alice's autopilot flies her round, into the outside lane (RIGHT): her own screen flies it ahead of the
+    // server and agrees with it, between the walls
+    await A.page.waitForFunction(() => RR.game.phase === 'race', null, { timeout: 8000 });
+    await A.page.waitForTimeout(400);
+    await A.page.keyboard.down('ArrowRight'); await A.page.waitForTimeout(150); await A.page.keyboard.up('ArrowRight');
+    await A.page.waitForTimeout(3000);
+    const mine = await A.page.evaluate(() => { const p = RR.game.player, L = RR.game.track.lane; return { x: p.x, y: p.y, v: Math.hypot(p.vx, p.vy), d: L.at(p.x, p.y).d, lane: p.pilot.lane }; });
+    const srv2 = [...s.hub.rooms][0].engine.G, ship = srv2.ships[0];
+    assert.ok(mine.v > 200 && mine.lane === 1, 'flying itself, in the outside lane: ' + JSON.stringify(mine));
+    assert.ok(Math.abs(mine.d) < 140, 'between the walls');
+    assert.ok(Math.hypot(mine.x - ship.x, mine.y - ship.y) < 40, 'her screen agrees with the server');
+    assert.deepStrictEqual([A.errors, B.errors], [[], []]);
+  } finally { await A.ctx.close(); await B.ctx.close(); s.close(); }
+});
+
+test('online: invite links - the host\'s INVITE LINK opens the game for a friend, who picks a pilot name and the autopilot (or not) and joins at once; a lending link gives them a maxed-out Phoenix for the room', { skip }, async () => {
+  const s = await serve();
+  const A = await player(s.url, 'ALICE');
+  const guests = [];
+  /** A friend opening a link: the page asks for a pilot name before anything else. */
+  const opens = async (link) => {
+    const ctx = await browser.newContext({ viewport: { width: 1000, height: 560 } });
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', (e) => errors.push(String(e.stack || e)));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+    await page.goto(link);
+    await page.waitForFunction(() => window.RR && RR.game && !document.getElementById('namebox').hidden);
+    const P = { ctx, page, errors };
+    guests.push(P);
+    return P;
+  };
+  try {
+    // the plain pilot-name box (no invite) has no autopilot choice: that is the hangar's
+    await A.page.evaluate(() => RR.game.editName());
+    assert.deepStrictEqual(await A.page.evaluate(() => [document.getElementById('autorow').hidden, document.getElementById('autohelp').hidden]), [true, true]);
+    await A.page.evaluate(() => RR.game.closeName(false));
+    await A.tap('ONLINE (O)');
+    await A.page.waitForFunction(() => RR.mp.status === 'online');
+    await A.tap('CREATE ROOM');
+    await A.page.waitForFunction(() => RR.mp.room && RR.mp.room.code && RR.mp.key);
+    const code = await A.page.evaluate(() => RR.mp.room.code);
+
+    // INVITE LINK (L): the plain link, then (ticked) the lending one
+    await A.page.keyboard.press('KeyL');
+    await A.page.waitForSelector('#linkbox:not([hidden])');
+    assert.strictEqual(await A.page.textContent('#linktitle'), 'INVITE TO ROOM ' + code);
+    const plain = await A.page.inputValue('#invitelink');
+    assert.strictEqual(plain, s.url + '?room=' + code);
+    await A.page.click('#lend');
+    const lending = await A.page.inputValue('#invitelink');
+    assert.match(lending, new RegExp('\\?room=' + code + '&loan=[0-9a-f]{12}$'));
+    assert.match(await A.page.textContent('#linkhelp'), /MAXED OUT/i);
+    assert.match(await A.page.textContent('#linkhelp'), /whether they want the autopilot/);
+    await A.page.click('#linkdone');
+    await A.page.waitForSelector('#linkbox', { state: 'hidden' });
+
+    // Bob opens the lending link: JOIN ROOM, a name, and he is in, in a maxed-out Phoenix
+    const B = await opens(lending);
+    assert.strictEqual(await B.page.textContent('#nametitle'), 'JOIN ROOM ' + code);
+    assert.match(await B.page.textContent('#namehelp'), /lent a Phoenix with every stat and powerup maxed out/);
+    assert.strictEqual(B.page.url(), s.url, 'the link is taken out of the address bar (a reload will not join twice)');
+    const hangar = await B.page.evaluate(() => JSON.stringify(RR.game.prog));
+    // the AUTOPILOT tick box, ticked as his hangar has it (on, for a new pilot): he unticks it, to steer himself
+    assert.deepStrictEqual(await B.page.evaluate(() => [document.getElementById('autorow').hidden, document.getElementById('autopick').checked]), [false, true]);
+    assert.match(await B.page.textContent('#autohelp'), /you pick the lane and fight. Off: you steer/);
+    await B.page.fill('#pilot', 'zed');
+    await B.page.click('#autopick');
+    await B.page.click('#nameok');
+    await B.page.waitForFunction(() => RR.game.state === 'online' && RR.mp.room && RR.mp.room.humans.length === 2, null, { timeout: 6000 });
+    assert.deepStrictEqual(await B.page.evaluate(() => [RR.game.name, RR.mp.room.code, RR.mp.room.humans[RR.mp.you].loan, RR.mp.key]), ['ZED', code, true, null],
+      'named ZED, in the room, flying a lent rocket, and not the host');
+    assert.deepStrictEqual(await B.page.evaluate(() => [RR.game.autopilot, JSON.parse(localStorage.getItem('rocketracer.v1')).autopilot]), [false, false],
+      'the autopilot off, as he chose, and kept (the hangar\'s switch)');
+
+    // Carol opens the plain link: her own rocket. Dan opens it and says NOT NOW: he stays on the title screen
+    const C = await opens(plain);
+    assert.doesNotMatch(await C.page.textContent('#namehelp'), /maxed/i);
+    await C.page.click('#nameok'); // (the autopilot left on)
+    await C.page.waitForFunction(() => RR.mp.room && RR.mp.room.humans.length === 3, null, { timeout: 6000 });
+    const D = await opens(plain);
+    await D.page.click('#autopick'); // unticked, but NOT NOW: nothing changes
+    await D.page.click('#namecancel');
+    await D.page.waitForTimeout(500);
+    assert.deepStrictEqual(await D.page.evaluate(() => [RR.game.state, RR.mp.room, RR.game.autopilot]), ['title', null, true]);
+
+    // everyone READY: Bob races in the Phoenix with every stat at its ceiling; Carol in her own Sparrow
+    await A.page.keyboard.press('Enter');
+    for (const P of [B, C]) await P.page.keyboard.press('Enter');
+    await B.page.waitForFunction(() => RR.game.state === 'play' && RR.game.online, null, { timeout: 6000 });
+    const seats = [...s.hub.rooms][0].opts.seats;
+    assert.deepStrictEqual(seats.slice(0, 3).map((x) => [x.name, x.hull, x.stats.join()]),
+      [['ALICE', 'sparrow', '3,3,3,3,3'], ['ZED', 'phoenix', '10,10,10,10,10'], [seats[2].name, 'sparrow', '3,3,3,3,3']]);
+    assert.deepStrictEqual(Object.values(seats[1].levels), [3, 3, 3, 3, 3, 3, 3, 3], 'every powerup maxed too');
+    assert.deepStrictEqual(await B.page.evaluate(() => [RR.game.player.design, RR.game.player.plv.missile]), [3, 3], 'his own screen flies the Phoenix too');
+    assert.strictEqual(await B.page.evaluate(() => JSON.stringify(RR.game.prog)), hangar, 'and his own hangar is untouched');
+    // the race: Bob steers himself; Carol's autopilot flies her
+    await C.page.waitForFunction(() => RR.game.state === 'play' && RR.game.online, null, { timeout: 6000 });
+    assert.deepStrictEqual([await B.page.evaluate(() => RR.game.autoOn()), await C.page.evaluate(() => RR.game.autoOn())], [false, true]);
+    assert.deepStrictEqual([A.errors, ...guests.map((P) => P.errors)], [[], [], [], []]);
+  } finally { await A.ctx.close(); for (const P of guests) await P.ctx.close(); s.close(); }
 });
